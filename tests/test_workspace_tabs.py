@@ -230,21 +230,34 @@ class WorkspaceTabTests(unittest.TestCase):
         configured = []
         binding = self.main.workspace_tabs.bind(
             "<Configure>", lambda event: configured.append(event.width), add="+")
+        widths = list(range(1120, 1321, 20))
+        received = []
+
+        def continue_drag(event):
+            if event.widget is not self.root or len(received) == len(widths):
+                return
+            if event.width == widths[len(received)]:
+                received.append(event.width)
+                if len(received) < len(widths):
+                    # Queue the next input before painting drains the event loop.
+                    self.root.after(0, self.root.geometry, f"{widths[len(received)]}x860")
+
+        drag_binding = self.root.bind("<Configure>", continue_drag, add="+")
         try:
             with patch.object(self.main.executor, "submit", wraps=self.main.executor.submit) as submit:
-                widths = list(range(1120, 1321, 20))
-                for width in widths:
-                    self.root.geometry(f"{width}x860")
-                    self.root.update()
+                self.root.geometry(f"{widths[0]}x860")
+                self.spin(lambda: received == widths
+                          and self.main.workspace_tabs.winfo_width() == widths[-1]
+                          and self.main.workspace_tabs.winfo_height() == self.root.winfo_height())
+                self.assertEqual(configured[-1], widths[-1])
                 self.assertLess(len(configured), len(widths) // 2,
                                 "连续拖宽时仍逐次重排全部控件。")
-                self.spin(lambda: self.main.workspace_tabs.winfo_width() == self.root.winfo_width()
-                          and self.main.workspace_tabs.winfo_height() == self.root.winfo_height())
                 self.assertEqual(asdict(model), original)
                 self.assertIs(editor._photo, photo)
                 submit.assert_not_called()
             self.assert_window_stays(lambda: self.main.workspace_tabs.select(self.main.main_page))
         finally:
+            self.root.unbind("<Configure>", drag_binding)
             self.main.workspace_tabs.unbind("<Configure>", binding)
 
     def test_close_cancels_pending_window_layout(self):
