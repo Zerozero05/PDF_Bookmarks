@@ -50,6 +50,11 @@ DEFAULT_CONFIG = {
     "bookmark_column_widths": {},
     "editor_column_widths": {},
     "editor_shortcuts": {},
+    "recognition_layout": "auto",
+    "recognition_numbering": "chapter_section",
+    "vision_endpoint": "",
+    "vision_model": "",
+    "vision_remember_key": False,
     "toc_save_mode": "source",
     "toc_save_dir": "",
     "auto_check_update": True,
@@ -109,6 +114,10 @@ def sanitize_settings(settings) -> dict:
                 result[name] = value
             continue
         if type(value) is not type(default):
+            continue
+        if name == "recognition_layout" and value not in {"auto", "single", "double"}:
+            continue
+        if name == "recognition_numbering" and value not in {"chapter_section", "section", "preserve"}:
             continue
         if name in {"main_pane_ratio", "main_preview_ratio", "editor_pane_ratio"}:
             if value == 0 or 10 <= value <= 90:
@@ -236,10 +245,16 @@ def save_config(settings, path=None) -> None:
         schema = validate_config(document)
         if schema > CONFIG_SCHEMA:
             raise ConfigError("设置来自更新版本，已保留原文件。")
+        merged = document.copy()
         if isinstance(settings, dict):
-            document.update({name: value for name, value in settings.items() if name != "schema"})
-        output = dict(document, **sanitize_settings(document), schema=CONFIG_SCHEMA)
-        _atomic_bytes(target, _json_bytes(output),
+            merged.update({name: value for name, value in settings.items() if name != "schema"})
+        output = dict(merged, **sanitize_settings(merged), schema=CONFIG_SCHEMA)
+        payload = _json_bytes(output)
+        # Tab changes also save layout. Avoid fsync when the on-disk settings
+        # already match, retaining JSON distinctions such as false versus 0.
+        if payload == _json_bytes(document) and not target.is_symlink():
+            return
+        _atomic_bytes(target, payload,
                       lambda temporary: validate_config(_read_document(temporary), CONFIG_SCHEMA))
 
 

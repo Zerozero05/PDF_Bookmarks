@@ -40,6 +40,7 @@ class MainUIScaleTests(unittest.TestCase):
         self.assertGreater(log_heights[1], log_heights[2])
 
     def test_larger_text_expanded_write_settings_fit_minimum_window(self):
+        self.load()
         self.root.geometry("1000x760+10000+10000")
         self.pump(lambda: self.main.workspace_tabs.winfo_width() == 1000)
         self.main._toggle_write_options()

@@ -2,27 +2,27 @@
 
 为普通 PDF 添加多级书签，可独立使用，也适配 Zotero 附件。支持导入目录 JSON，或从文字、扫描 PDF 识别目录，经预览与人工校对后写入，保持原 PDF 文件名和路径。
 
-本版本为 **v1.14.0**，支持 **Windows 10/11 x64**。程序提供中文界面，支持中文文件名和书签。OCR 在本机运行，无需上传 PDF 或提供 API Key。
+**v2.0.0** 适用于 Windows 10/11 x64。默认在本机识别目录。遇到缺行、双栏串行或数学符号难辨时，可框选一段原目录，用自己的视觉模型 API 获取第二份识别结果，再逐条比较。
 
-[下载 Windows 版](https://github.com/Zerozero05/PDF_Bookmarks/releases/tag/v1.14.0) · [完整使用说明](docs/USAGE.md) · [查看更新](#更新日志)
+[下载 Windows 版](https://github.com/Zerozero05/PDF_Bookmarks/releases/latest) · [快速使用](#快速使用) · [配置 AI 复核](docs/USAGE.md#vision-review) · [文档与开发导航](docs/README.md) · [更新日志](#更新日志)
 
 ## 选择下载方式
 
 | 下载 | 运行方式与区别 |
 | --- | --- |
-| [单文件 GUI EXE](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v1.14.0/PDF_Bookmarks_v1.14.0_win_x64.exe) | 直接运行，便于携带；启动时会临时解包运行库 |
-| [便携文件夹版 ZIP](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v1.14.0/PDF_Bookmarks_v1.14.0_win_x64_portable.zip) | 完整解压后运行 `PDF_Bookmarks\PDF_Bookmarks.exe`；保留 `_internal`、`package-manifest.json` 和其余文件 |
-| [CLI EXE](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v1.14.0/PDF_Bookmarks_v1.14.0_win_x64_cli.exe) | 适合脚本与批量处理，参数见 [命令行说明](docs/USAGE.md#命令行) |
-| [完整 Windows ZIP](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v1.14.0/PDF_Bookmarks_v1.14.0_win_x64_full.zip) | 含 GUI、CLI、源码、测试、示例和说明；GUI 位于 `PDF_Bookmarks\dist\PDF_Bookmarks.exe` |
+| 单文件 GUI EXE | 直接运行，便于携带，启动时会临时解包运行库 |
+| 便携文件夹版 ZIP | 完整解压后运行 `PDF_Bookmarks\PDF_Bookmarks.exe`，保留同目录的运行文件 |
+| CLI EXE | 适合脚本与批量处理，参数见 [命令行说明](docs/USAGE.md#命令行) |
+| 完整 Windows ZIP | 含 GUI、CLI、源码、测试、示例和说明，GUI 位于 `PDF_Bookmarks\dist\PDF_Bookmarks.exe` |
 
 两种 GUI 功能相同，无需安装 Python，共用 `%LOCALAPPDATA%\ZoteroPDFBookmarks\settings.json` 及本机草稿。便携版主要省去启动解包，不保证 OCR 或 PDF 写入更快；“便携”指免安装，设置与草稿仍保存在当前电脑。
 
-下载以 [Releases 实际附件](https://github.com/Zerozero05/PDF_Bookmarks/releases)为准，校验值见 [SHA256SUMS.txt](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v1.14.0/SHA256SUMS.txt)；便携 ZIP 另附[独立校验文件](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v1.14.0/PDF_Bookmarks_v1.14.0_win_x64_portable.zip.sha256)。`update-manifest.json` 供程序检查更新，无需手动运行。
+在所选发行版的附件中下载程序和同版的 `SHA256SUMS.txt`。便携 ZIP 另附独立校验文件。`update-manifest.json` 供程序检查更新。[查看正式发行版](https://github.com/Zerozero05/PDF_Bookmarks/releases)
 
 ## 快速使用
 
 1. 下载并运行单文件 GUI，或完整解压便携版；找到 PDF 原文件，关闭占用它的阅读窗口。
-2. 拖入 PDF 和对应的 `书名.toc.json`。没有 JSON 时，切换“目录工作台 · 生成与编辑”，选择目录页范围、栏数和节编号，点“自动识别目录”，逐项校对后保存。自 v1.13.0 起，“目录栏数”和“标题编号”固定在目录表上方右侧，专注模式也可直接选择。
+2. 拖入 PDF 和对应的 `书名.toc.json`。没有 JSON 时，切换“目录校对”，展开“文件与识别”，选择目录页范围、栏数和节编号，点“自动识别目录”，逐项校对后保存。在页顶可以为当前书单独选择栏数与编号。“识别设置 → 目录规则”保存新书默认值。
 3. 点“1. 预览”，检查层级、标题与实际目标页；勾选要处理的 PDF，设置写入选项。
 4. 点“2. 写入勾选的 PDF”。更改输入或写入选项后须重新预览；完成后重新打开原文件检查书签。
 
@@ -42,6 +42,7 @@
 | 功能 | 使用方式与保护 |
 | --- | --- |
 | 目录识别与编辑 | 文字提取、本地中英文 OCR；自动/单栏/双栏布局、逐页区域与栏线、三种节编号、人工确认及批量改层级 |
+| AI 复核（可选） | 在“识别设置”填写服务地址、视觉模型和密钥。选中疑点并确认发送该处裁图，逐项比较后采纳，可撤销。默认离线 OCR 可独立使用。 |
 | 校对与草稿 | 默认 Enter 确认并下一项、Ctrl+F 查找、F2 改标题、Ctrl+L 定位页码；v1.11.0 增加 Ctrl+N 添加及 Alt+↑/↓ 移动，15项常用工作台快捷键可在 F1 中自定义；保留筛选、目录树及80步撤销/重做，草稿与正式 JSON 分开，恢复前核对 PDF 身份 |
 | 目标页预览 | 滚轮、按钮及 Ctrl＋滚轮缩放 50%–300%，适合宽度/整页、翻页与原目录行定位；预览只读 |
 | 页码映射 | 固定偏移、分段映射或指定实际 PDF 页，支持多级书签 |
@@ -63,7 +64,8 @@
 
 | 版本／记录 | 日期 | 主要变更 |
 | --- | --- | --- |
-| v1.14.0 | 2026-11-28 | 1、三主题配色和多选标记。<br>2、长目录筛选确认、压缩撤销历史和同页预览。<br>3、两页指针缩放、原行定位与实际写入本数。<br>[本次完整记录](CHANGELOG.md#v1-14-0) |
+| v2.0.0 | 2026-11-29 | 1、双栏目录按跨栏章标题分段，疑点可定位到原页。<br>2、可选视觉 API 复核裁图，逐条对照、采纳或撤销。<br>3、写入、校对与设置分区，写入前可逐本查看处理原因。<br>4、三主题、字号与顶栏操作统一，下载、操作和开发说明按用途归类。<br>[本次完整记录](CHANGELOG.md#v2-0-0) |
+| v1.14.0（源码标签） | 2026-11-28 | 1、三主题配色和多选标记。<br>2、长目录筛选确认、压缩撤销历史和同页预览。<br>3、两页指针缩放、原行定位与实际写入本数。<br>[本次完整记录](CHANGELOG.md#v1-14-0) |
 | 三主题配色（本地试用） | 2026-11-28 | 1、两页共用纸白日间、石墨夜间和灰绿护眼配色。<br>2、多选时每个选中行都有左侧细线，写入勾号单独显示。<br>3、夜间主按钮使用深墨色文字，草稿暂存失败时就地显示原因。<br>[本次完整记录](CHANGELOG.md#paper-teal) |
 | 连续校对与原页浏览（本地试用） | 2026-11-27 | 1、同页书签保留原页位置，两页均可围绕指针缩放。<br>2、筛选中原地确认，原行用双线定位，80 个撤销状态压缩驻留。<br>3、三主题工具栏统一，写入按钮显示实际本数。<br>[本次完整记录](CHANGELOG.md#review-viewport-2026-11-27) |
 | v1.13.0 | 2026-11-24 | 1、写入页依次选择文件、书签和原页，底部核对勾选。<br>2、目录表上方常显栏数、标题编号，校对区集中进度、筛选、问题和草稿，可回到所选目标页。<br>3、三主题加强文字与选中行对比，一级目录加粗，可用 Esc 清除筛选。<br>4、工作页选中标记、翻页和缩放分组，校对进度跟随 Windows 动画设置。<br>5、减少切页重绘，按需加载 PDF 引擎，释放已显示预览的压缩图片副本。<br>[本次完整记录](CHANGELOG.md#v1-13-0) |
@@ -111,14 +113,7 @@
 
 ## 文档与来源
 
-| 文档 | 内容 |
-| --- | --- |
-| [完整使用说明](docs/USAGE.md) | 目录识别、校对、草稿、CLI、Zotero、备份和恢复 |
-| [验证记录](VALIDATION.md) | 各阶段实际验证、环境、跳过项与尚未覆盖的场景 |
-| [更新验收矩阵](docs/UPDATE_ACCEPTANCE.md) | Single/Portable 更新、健康检查及失败回滚 |
-| [当前发行说明](docs/RELEASE_NOTES.md) | 当前版本变化、下载附件、升级与验证局限 |
-| [界面设计说明](docs/UI_DESIGN.md) | 界面与窗口交互的借鉴来源、采用内容及验证范围 |
-| [文档维护约定](docs/MAINTENANCE.md#更新日志与文档维护) | 更新日志格式、文件分工及本次格式参考 |
+[文档导航](docs/README.md)按使用、维护与验证列出入口。开发者可从[源码模块索引](docs/USAGE.md#项目文件)定位界面、OCR、AI 复核与更新器。
 
 双栏识别参考 [PyMuPDF 文字提取说明](https://pymupdf.readthedocs.io/en/latest/recipes-text.html)、[官方多栏示例](https://github.com/pymupdf/PyMuPDF-Utilities/blob/master/text-extraction/multi_column.py)的坐标分区思路，以及 [Docling SDK 说明](https://github.com/docling-project/docling/blob/main/docling/.agents/skills/docling/references/python-sdk.md)对阅读顺序与层级的区分。实现沿用本项目解析、OCR 与校验接口，未复制示例代码或引入 Docling、新模型及新依赖。
 

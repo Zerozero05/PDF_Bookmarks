@@ -271,7 +271,9 @@ class GuiWindowTests(unittest.TestCase):
                                             host=self.window.editor_page, on_closed=self.window._editor_closed,
                                            task_guard=self.window._editor_task_blocked,
                                            theme_var=self.window.theme, on_theme_changed=self.window._set_theme,
-                                           topmost_var=self.window.topmost, focus_var=self.window.focus_mode)
+                                           topmost_var=self.window.topmost, focus_var=self.window.focus_mode,
+                                           recognition_profile=self.window.recognition_profile,
+                                           open_settings=self.window._show_recognition_settings)
             opened.reset_mock()
             self.window._open_editor(True)
             opened.assert_called_once_with(self.root, self.window.executor, pdf_path=second,
@@ -282,7 +284,9 @@ class GuiWindowTests(unittest.TestCase):
                                             host=self.window.editor_page, on_closed=self.window._editor_closed,
                                             task_guard=self.window._editor_task_blocked,
                                             theme_var=self.window.theme, on_theme_changed=self.window._set_theme,
-                                            topmost_var=self.window.topmost, focus_var=self.window.focus_mode)
+                                            topmost_var=self.window.topmost, focus_var=self.window.focus_mode,
+                                            recognition_profile=self.window.recognition_profile,
+                                            open_settings=self.window._show_recognition_settings)
 
     def test_saved_generated_json_retains_batch_and_previews_without_writing(self):
         first, first_toc = self.pdf_pair()
@@ -427,6 +431,10 @@ class GuiWindowTests(unittest.TestCase):
         self.assertFalse(second.with_suffix(".toc.json").exists())
 
     def test_action_buttons_fit_default_and_minimum_client_geometry(self):
+        pdf, toc = self.pdf_pair()
+        self.window._handle_drop_paths([pdf, toc])
+        self.preview()
+        self.window.queue_toggle.invoke()
         default = support.load_settings(self.folder / "missing-settings.json")["geometry"].split("+")[0]
         default_width, default_height = map(int, default.split("x"))
         for width, height in ((default_width, default_height), self.root.minsize()):

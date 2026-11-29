@@ -293,6 +293,39 @@ def _engine():
     return _OCR
 
 
+def _column_reading_order(spanning, columns):
+    """A full-width chapter starts a new pair of columns below its baseline."""
+    if not columns:
+        return list(spanning)
+    first = min(row.y for row in columns)
+    headers = sorted((line for line in spanning if _CHAPTER.match(line.text.strip())), key=lambda row: row.y)
+    ordinary = [line for line in spanning if not _CHAPTER.match(line.text.strip())]
+    result = [line for line in ordinary if line.y < first]
+    remaining = list(columns)
+    for header in headers:
+        before, after = [], []
+        page_cells = []
+        for line in remaining:
+            same_row = abs(line.y - header.y) <= max(header.height, line.height) * .5
+            if same_row and line.text.strip().isdecimal():
+                page_cells.append(line)
+            elif same_row and line.text.strip() and line.text.strip() in header.text:
+                continue
+            else:
+                (before if line.y < header.y else after).append(line)
+        result.extend(before)
+        if len(page_cells) == 1 and not _PAGE.match(header.text) and page_cells[0].x > header.x:
+            from dataclasses import replace
+            from pymupdf import Rect
+            cell = page_cells[0]
+            box = tuple(Rect(header.rect) | Rect(cell.rect)) if header.rect and cell.rect else header.rect
+            header = replace(header, text=header.text + " " + cell.text.strip(), rect=box,
+                             score=min(header.score, cell.score))
+        result.append(header)
+        remaining = after
+    return result + remaining + [line for line in ordinary if line.y >= first]
+
+
 def _group_boxes(boxes, *, column_mode="auto", page_width=None, split=None):
     """Keep independent TOC columns separate before joining baseline boxes."""
     if not boxes:
@@ -340,12 +373,16 @@ def _group_boxes(boxes, *, column_mode="auto", page_width=None, split=None):
         last = max(line.y for line in left_entries + right_entries)
         # A spanning header above the columns is fine; an actual entry crossing
         # the proposed gutter makes this layout ambiguous, so retain one column.
-        if any(first <= line.y <= last and _parse([line]) for line in spanning):
+        if any(first <= line.y <= last and _parse([line]) and not _CHAPTER.match(line.text.strip())
+               for line in spanning):
+            continue
+        if any(_CHAPTER.match(line.text.strip()) and any(
+                abs(row.y - line.y) < max(row.height, line.height) * .5 for row in left_entries + right_entries)
+                for line in spanning):
             continue
         score = (len(left_entries) + len(right_entries), min(len(left_entries), len(right_entries)))
         if best is None or score > best[0]:
-            best = (score, [line for line in spanning if line.y < first] + left + right
-                    + [line for line in spanning if line.y >= first])
+            best = (score, _column_reading_order(spanning, left + right))
     return best[1] if best is not None else ordinary
 
 
@@ -386,9 +423,7 @@ def _forced_columns(boxes, page_width, *, split=None):
     right_lines = _baseline_lines([box for box in boxes if box[0] >= boundary],
                                   column=1, left=boundary, right=right_edge)
     spanning = _baseline_lines([box for box in boxes if box[0] < boundary < box[2]], column=-1)
-    first = min((line.y for line in left_lines + right_lines), default=float("inf"))
-    return ([line for line in spanning if line.y < first] + left_lines + right_lines
-            + [line for line in spanning if line.y >= first])
+    return _column_reading_order(spanning, left_lines + right_lines)
 
 
 def _baseline_lines(boxes, *, column=0, left=0, right=None):
@@ -650,7 +685,7 @@ def _parse(lines, *, layout=None, sources=None):
     pending_rect = None
     pending_line = None
     column = None
-    for line in lines:
+    for index, line in enumerate(lines):
         if line.column != column:
             pending, pending_x, pending_rect, column = "", None, None, line.column
         if pending_line is not None and line.y - pending_line.y > max(line.height, pending_line.height) * 2:
@@ -661,6 +696,14 @@ def _parse(lines, *, layout=None, sources=None):
             pending, pending_x, pending_rect, pending_line = _clean(raw), line.x, line.rect, line
             continue
         heading = _CHAPTER.match(raw)
+        if (layout is not None and line.column == -1 and heading and raw[heading.end():].strip()
+                and not _PAGE.match(raw) and index+1 < len(lines) and lines[index+1].column != -1):
+            parsed.append((_clean(raw), None, line.score, ""))
+            layout.append((line.column, line.x, line.left, line.right))
+            if sources is not None:
+                sources.append(line.rect)
+            pending = ""
+            continue
         if heading and not raw[heading.end():].strip():
             pending, pending_x = _clean(raw), line.x
             pending_rect = line.rect
@@ -668,8 +711,22 @@ def _parse(lines, *, layout=None, sources=None):
             continue
         match = _PAGE.match(raw)
         if not match:
-            if ((_CHAPTER.match(raw) or re.match(r"^[§S]?\s*\d+[.．]\d+", raw))
-                    and not re.search(r"[.．·…⋯_](?:\s*[.．·…⋯_]){2}", raw)):
+            labelled = heading or re.match(r"^[§S]?\s*\d+[.．]\d+", raw)
+            # An unnumbered wrap must reach well into its own confirmed column
+            # and have a close, aligned continuation with an actual printed page.
+            following = lines[index+1] if index+1 < len(lines) else None
+            wrapped = (following is not None and line.right is not None and line.rect and
+                       following.column == line.column and 0 < following.y-line.y <= 1.7*line.height and
+                       abs(line.x-following.x) <= 1.5*line.height and
+                       line.rect[2]-line.x >= .58*(line.right-line.left) and
+                       _PAGE.match(following.text.strip()) and not _ROOT.match(raw) and
+                       not _FRONT.match(raw) and not _LEVEL_ROOT.match(raw))
+            if (labelled or wrapped) and not re.search(r"[.．·…⋯_](?:\s*[.．·…⋯_]){2}", raw):
+                if pending and wrapped and not labelled:
+                    pending += " " + _clean(raw)
+                    pending_rect = tuple(Rect(pending_rect) | Rect(line.rect)) if pending_rect else None
+                    pending_line = line
+                    continue
                 pending = _clean(raw)
                 pending_x = line.x
                 pending_rect = line.rect
@@ -966,9 +1023,44 @@ def _recover_leader_rows(pix, lines, engine, cancel):
         combined.extend(_merge_ocr_lines(original, additional))
     columns = {column for column, _, _ in bounds}
     spanning = [line for line in lines if line.column not in columns]
-    first = min(line.y for line in combined)
-    return ([line for line in spanning if line.y < first] + combined
-            + [line for line in spanning if line.y >= first])
+    return _column_reading_order(spanning, combined)
+
+
+def _merged_column_probe(lines, pix):
+    """Return a clear central gutter and rows with two printed page numbers."""
+    import numpy as np
+
+    leader_page = re.compile(r"(?:[.．·…⋯_]\s*){2,}(\d{1,5})(?!\d)")
+    evidence = []
+    for line in lines:
+        matches = list(leader_page.finditer(line.text))
+        if len(matches) == 2 and not line.text[matches[1].end():].strip():
+            middle = line.text[matches[0].end():matches[1].start()]
+            if re.search(r"[A-Za-z\u3400-\u9fff]", middle):
+                evidence.append((line, int(matches[0][1]), int(matches[1][1])))
+    if len(evidence) < 2:
+        return None
+    pixels = np.frombuffer(pix.samples_mv if hasattr(pix, "samples_mv") else pix.samples,
+                           dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+    width = pixels.shape[1]
+    start, end = int(width*.28), int(width*.72)
+    if end <= start:
+        return None
+    # Sample the affected rows only. Marginal notes, a spanning header and
+    # page shadows outside this band cannot decide reading order.
+    ink = np.zeros(end-start, dtype=bool)
+    for row, _, _ in evidence:
+        top = max(0, int(row.y - row.height*.45))
+        bottom = min(pixels.shape[0], int(row.y + row.height*.45) + 1)
+        ink |= (pixels[top:bottom:2, start:end, 0] < 155).any(axis=0)
+    transitions = np.diff(np.r_[False, ~ink, False].astype(np.int8))
+    minimum = max(5, int(width*.01))
+    gaps = [(int(a), int(b)) for a, b in zip(np.where(transitions==1)[0], np.where(transitions==-1)[0])
+            if b-a >= minimum]
+    if not gaps:
+        return None
+    a, b = min(gaps, key=lambda pair: abs(start + sum(pair)/2 - width/2))
+    return start + (a+b)/2, evidence
 
 
 def _ocr_lines(pix, cancel=None, *, column_mode="auto", split=None):
@@ -1005,12 +1097,18 @@ def _ocr_lines(pix, cancel=None, *, column_mode="auto", split=None):
             if quality(upright) > quality(lines):
                 lines = upright
             bounds = sorted({(line.column, line.left, line.right) for line in lines if line.right is not None})
+            probe = None
+            if column_mode == "auto" and split is None and not bounds and leaders >= 2:
+                probe = _merged_column_probe(lines, pix)
+                if probe:
+                    bounds = [(0, 0, probe[0]), (1, probe[0], pix.width)]
             if (column_mode == "double" or split is not None) and len(bounds) != 2:
                 boundary = split if split is not None else pix.width / 2
                 bounds = [(0, 0, boundary), (1, boundary, pix.width)]
             if len(bounds) == 2:
                 import numpy as np
-                pixels = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+                pixels = np.frombuffer(pix.samples_mv if hasattr(pix, "samples_mv") else pix.samples,
+                                       dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
                 columns = []
                 for column, left, right in bounds:
                     margin = 0 if split is not None else 5
@@ -1018,20 +1116,36 @@ def _ocr_lines(pix, cancel=None, *, column_mode="auto", split=None):
                     crop = pixels[:, start:min(pix.width, int(right) + margin)]
                     variants = [recognize(use_cls, crop, start=start, column=column, left=left, right=right)
                                 for use_cls in (True, False)]
-                    columns.extend(_merge_ocr_lines([line for line in lines if line.column == column],
+                    columns.extend(_merge_ocr_lines([line for line in lines if not probe and line.column == column],
                                                     max(variants, key=quality)))
                 _recover_ocr_rows(pixels, columns, engine, cancel)
+                if probe:
+                    # Require independent readings of both printed pages on the
+                    # same baseline. Reject ambiguous crops as a whole.
+                    pairs = [(line, _parse([line])) for line in columns]
+                    matched = {id(old) for old, left_page, right_page in probe[1]
+                               if all(any(row.column == col and parsed and parsed[0][1] == number
+                                          and abs(row.y-old.y) <= max(row.height, old.height)*.65
+                                          for row, parsed in pairs)
+                                      for col, number in enumerate((left_page, right_page)))}
+                    def retained(old):
+                        original = _parse([old])
+                        return not original or any(parsed and parsed[0][:2] == original[0][:2]
+                            and abs(row.y-old.y) <= max(row.height, old.height)*.65 for row, parsed in pairs)
+                    if len(matched) != len(probe[1]) or any(id(old) not in matched and not retained(old) for old in lines):
+                        columns = []
                 if columns:
                     first = min(line.y for line in columns)
                     spanning = [line for line in lines if line.right is None]
-                    if split is not None:
+                    if probe:
+                        spanning = [line for line in spanning if not _parse([line]) and line.y < first]
+                    if split is not None or probe:
                         # Two independently recovered rows supersede an old OCR
                         # box that merged both sides of the user's separator.
                         spanning = [line for line in spanning if not all(any(
                             row.column == column and abs(row.y - line.y) <= max(row.height, line.height) * .6
                             and _parse([row]) for row in columns) for column in (0, 1))]
-                    lines = ([line for line in spanning if line.y < first] + columns
-                             + [line for line in spanning if line.y >= first])
+                    lines = _column_reading_order(spanning, columns)
             _refine_ocr_titles(pix, lines, engine, cancel)
             lines = _recover_leader_rows(pix, lines, engine, cancel)
         return lines
@@ -1276,7 +1390,8 @@ def generate_toc(pdf_path, *, toc_start=None, toc_end=None, offset=None, prefer_
             if hierarchy_note:
                 entry.note += " " + hierarchy_note
             if printed is None:
-                entry.note += f" 非阿拉伯或无效印刷页码 {page_text!r}，请指定实际 PDF 页。"
+                entry.note += (f" 非阿拉伯或无效印刷页码 {page_text!r}，请指定实际 PDF 页。" if page_text
+                               else " 原目录未读出印刷页，请核对目标页。")
             if _FRONT.match(title):
                 entry.printed_page = None
                 entry.note += f" 前置部分的 {page_text} 可能另起页码，不套用正文偏移。"

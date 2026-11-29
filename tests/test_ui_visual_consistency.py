@@ -80,6 +80,8 @@ class VisualConsistencyTests(unittest.TestCase):
                 with self.subTest(theme=theme, scale=scale):
                     p = ui_theme.apply_theme(self.root, theme)
                     for fg, bg in (("foreground", "surface"), ("foreground", "heading"),
+                                   ("write_ink", "document_bar"), ("review_ink", "review_bar"),
+                                   ("document_text", "document_bar"), ("document_text", "review_bar"),
                                    ("muted", "paper_surround"), ("muted", "background"),
                                    ("context", "chapter"), ("pending", "chapter"),
                                    ("error", "background"), ("success", "background"),
@@ -130,9 +132,13 @@ class VisualConsistencyTests(unittest.TestCase):
                 self.assertFalse(images["underline"].transparency_get(0, 0))
                 self.assertTrue(images["arrow"].transparency_get(8, 1))
                 self.assertFalse(images["open_arrow"].transparency_get(8, 1))
-                face = images["surface", "surface", 1, 4]
-                self.assertTrue(face.transparency_get(0, 0))
-                self.assertEqual(face.get(6, 6), tuple(channel // 257 for channel in self.rgb(p["surface"])))
+                for fill, edge, backdrop in (("action", "action", "background"),
+                                             ("input_background", "edge", "surface")):
+                    face = images[fill, edge, 1, 7, backdrop]
+                    self.assertFalse(face.transparency_get(0, 0))
+                    self.assertEqual(face.get(0, 0), tuple(c // 257 for c in self.rgb(p[backdrop])))
+                    self.assertEqual(face.get(8, 8), tuple(c // 257 for c in self.rgb(p[fill])))
+                self.assertTrue(images["Vertical", "edge"].transparency_get(0, 0))
                 for style, state in (("Workspace.TNotebook.Tab", "selected"), ("Document.TMenubutton", "active")):
                     self.assertGreaterEqual(self.contrast(self.style.lookup(style, "foreground", (state,)),
                                                           self.style.lookup(style, "background", (state,))), 7)
@@ -141,7 +147,9 @@ class VisualConsistencyTests(unittest.TestCase):
         ui_theme.apply_theme(self.root, "light")
         for scale in ui_theme.UI_SCALES:
             ui_theme.apply_ui_scale(self.root, scale)
-            for role in ("TButton", "TMenubutton", "Primary.TButton", "Zoom.TButton"):
+            for role in ("TButton", "TMenubutton", "Primary.TButton", "Zoom.TButton", "Caption.TButton",
+                         "Command.TMenubutton", "Write.Navigation.TButton", "Review.Navigation.TButton",
+                         "Settings.Navigation.TButton"):
                 x, y = self.padding(role)
                 self.assertEqual(self.padding(role, ("pressed",)), (x, y + 1, x, y - 1))
                 self.assertEqual(self.padding(role, ("pressed", "disabled")), (x, y))

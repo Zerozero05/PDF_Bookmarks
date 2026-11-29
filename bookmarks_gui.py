@@ -16,7 +16,7 @@ from gui_support import (PreviewWheel, delete_written_toc, dropped_pairs, load_s
                          preview_photo, render_page, restore_preview_anchor, save_settings, settings_path,
                          toc_file_signature)
 from ui_theme import (DetailTransition, add_tooltip, animate_workspace_marker, apply_app_icon,
-                      apply_theme, apply_ui_scale, refresh_theme_widgets, workspace_header)
+                      apply_theme, apply_ui_scale, intake_card, refresh_theme_widgets, workspace_header)
 from help_dialog import show_help
 from ui_layout import ColumnMemory, PaneMemory
 from window_controls import TitlebarPin
@@ -28,6 +28,8 @@ class BookmarkWindow:
     def __init__(self, root, initial_paths=None, settings_path=None):
         settings = load_settings(settings_path)
         self.root, self.settings_path = root, settings_path
+        from recognition_settings import RecognitionPreferences
+        self.recognition_profile = RecognitionPreferences(settings, settings_path)
         if getattr(root, "_pdf_session_cache", None) is None:
             root._pdf_session_cache = SessionCache()
         self.session_cache = root._pdf_session_cache
@@ -96,9 +98,16 @@ class BookmarkWindow:
         self.preview_zoom = tk.StringVar(value="100%")
         self.write_options_summary = tk.StringVar()
         self._write_options_open = False
+        self._intake_open = False
+        self._landing_active = None
+        self._solo_book = None
+        self._queue_ratio = None
+        self._manifest_rows = None
         self._build()
         self._shortcut_bindings = []
         for sequence, operation in (("<F1>", self._show_help),
+                                    ("<F10>", self._focus_commands),
+                                    ("<FocusIn>", self._remember_command_origin),
                                     ("<Control-Tab>", self._switch_workspace),
                                     ("<Control-Shift-Tab>", self._switch_workspace)):
             callback = root.bind(sequence, operation, add="+")
@@ -113,6 +122,11 @@ class BookmarkWindow:
         }
         self._apply_focus_mode()
         self.titlebar_pin = TitlebarPin(root, self.topmost)
+        if self.titlebar_pin.native is None:
+            nav = self.command_buttons[0].master
+            self.titlebar_pin.button.place_forget()
+            self.titlebar_pin.button.grid(in_=nav, row=0, column=8, padx=(6, 0))
+        self._theme_caption()
         refresh_theme_widgets(root)
         self._apply_topmost()
         self._register_drop()
@@ -130,8 +144,7 @@ class BookmarkWindow:
         self._poll_after = root.after(80, self._poll)
 
     def _build(self):
-        self._build_menus()
-        self.workspace_tabs = ttk.Notebook(self.root, style="Workspace.TNotebook")
+        self.workspace_tabs = ttk.Notebook(self.root, style="WorkspaceBody.TNotebook", takefocus=False)
         self.workspace_tabs.place(x=0, y=0)
         self.root.bind("<Configure>", self._resize_workspace, add="+")
         self.main_page = ttk.Frame(self.workspace_tabs)
@@ -141,9 +154,33 @@ class BookmarkWindow:
         self._active_workspace = str(self.main_page)
         self._tab_transition = DetailTransition(self.workspace_tabs)
         self.workspace_tabs.bind("<<NotebookTabChanged>>", self._workspace_changed)
-        header = workspace_header(self.main_page, "书签写入")
+        from recognition_settings import SettingsHost
+        self.recognition_settings = SettingsHost(self.workspace_tabs, self.recognition_profile,
+                                                 self._recognition_defaults_changed)
+        nav = ttk.Frame(self.root, style="Toolbar.TFrame", padding=(12, 3))
+        self._build_menus(nav)
+        ttk.Separator(nav, orient="vertical").grid(row=0, column=3, sticky="ns", padx=(8, 10), pady=6)
+        nav.columnconfigure(6, weight=1)
+        self.nav_buttons = []
+        for column, (label, role, command) in enumerate((
+                ("书签写入", "Write", lambda: self._select_workspace(self.main_page)),
+                ("目录校对", "Review", lambda: self._select_workspace(self.editor_page)),
+                ("识别设置", "Settings", self._open_global_settings))):
+            button = ttk.Button(nav, text=label, command=command, style=role + ".Navigation.TButton")
+            button.grid(row=0, column=column + 4 if column < 2 else 7, padx=2)
+            self.nav_buttons.append(button)
+        for index, button in enumerate(self.nav_buttons):
+            for sequence, step in (("<Left>", -1), ("<Right>", 1)):
+                neighbor = self.nav_buttons[(index + step) % len(self.nav_buttons)]
+                button.bind(sequence, lambda event, target=neighbor: target.focus_set())
+        self.nav_buttons[0].state(["selected"])
+        # A separate strip can put settings at the far edge without inserting
+        # dummy tabs into keyboard traversal. Let the font determine its height.
+        nav.place(x=0, y=0, relwidth=1)
+        nav.bind("<Configure>", self._fit_navigation)
+        header = workspace_header(self.main_page, "书签写入", "Write")
         self.current_book_label = ttk.Label(header, text=self.current_book.get(),
-                                            style="Document.TLabel", width=1, anchor="w")
+                                            style="Write.DocumentName.TLabel", width=1, anchor="w")
         self.current_book_label.grid(row=0, column=1, sticky="ew")
         self.current_book_label.bind("<Configure>", self._fit_current_book, add="+")
         self.file_path_button = ttk.Menubutton(header, text="文件位置", style="Document.TMenubutton")
@@ -152,21 +189,36 @@ class BookmarkWindow:
         self.file_path_menu.add_command(label="复制 PDF 完整路径", command=self._copy_current_path)
         self.file_path_menu.add_command(label="打开所在文件夹", command=self._open_current_folder)
         self.file_path_button.configure(menu=self.file_path_menu)
+        self.queue_toggle = ttk.Button(header, text="文件队列", style="Disclosure.TButton",
+                                       command=self._toggle_solo_queue)
+        self.queue_toggle.grid(row=0, column=2, padx=(4, 0))
+        self.queue_toggle.grid_remove()
+        self.file_path_button.grid_configure(column=3)
         self._current_file_tip = add_tooltip(self.file_path_button, self.file_detail.get())
         self._current_book_tip = add_tooltip(self.current_book_label, self.file_detail.get())
 
         outer = ttk.Frame(self.main_page, padding=(10, 8, 10, 4))
         outer.pack(fill="both", expand=True)
+        self.file_landing = ttk.Frame(outer)
+        self.intake_card, _ = intake_card(self.file_landing, "Write", "打开要处理的文件", .76)
+        self.empty_files = ttk.Label(outer, text="可直接拖入 PDF 和目录 JSON", style="Muted.TLabel")
+        self.landing_actions = ttk.Frame(self.intake_card, style="Paper.TFrame")
+        self.landing_actions.pack(fill="x", pady=(10, 0))
+        self.landing_preview = ttk.Button(self.landing_actions, text="预览", command=self._preview, style="Accent.TButton")
+        self.landing_preview.pack(side="left")
+        self.inputs.append(self.landing_preview)
+        self.landing_log = ttk.Button(self.landing_actions, text="处理记录", command=self._show_landing_log)
         body = self.main_body = ttk.Panedwindow(outer, orient="horizontal")
-        files = ttk.Frame(body, padding=(2, 0, 8, 0))
+        files = self.queue_pane = ttk.Frame(body, padding=(2, 0, 8, 0))
         body.add(files, weight=1)
         intake = ttk.Frame(files)
         intake.pack(fill="x", pady=(0, 6))
-        ttk.Label(intake, text="处理列表", style="PaneHeading.TLabel").pack(side="left")
+        ttk.Label(intake, text="文件队列", style="PaneHeading.TLabel").pack(side="left")
+        self.intake_button = ttk.Button(intake, text="文件来源", command=self._toggle_intake, style="Disclosure.TButton")
+        self.intake_button.pack(side="left", padx=6)
         self.preview_button = ttk.Button(intake, text="1. 预览", command=self._preview, style="Accent.TButton")
         self.preview_button.pack(side="right")
-        self.source_tabs = ttk.Notebook(files)
-        self.source_tabs.pack(fill="x", pady=(0, 8))
+        self.source_tabs = ttk.Notebook(outer)
         single, batch, dropped = (ttk.Frame(self.source_tabs, padding=5) for _ in range(3))
         for frame, title in ((single, "单个 PDF"), (batch, "文件夹"), (dropped, "拖入 / 多文件")):
             self.source_tabs.add(frame, text=title)
@@ -216,14 +268,14 @@ class BookmarkWindow:
         actions = self._write_actions = ttk.Frame(footer, padding=(8, 5), style="Toolbar.TFrame")
         actions.pack(fill="x")
         actions.columnconfigure(1, weight=1)
-        self.write_options_button = ttk.Button(actions, text="写入设置 ▸", command=self._toggle_write_options,
-                                               style="Secondary.TButton")
+        self.write_options_button = ttk.Button(actions, text="写入设置", command=self._toggle_write_options,
+                                               style="Disclosure.TButton")
         self.write_options_button.grid(row=0, column=0, padx=(0, 10))
         add_tooltip(self.write_options_button, "展开已有书签策略、备份和清理选项；收起不改变当前设置。")
         ttk.Label(actions, textvariable=self.status, width=1, wraplength=410, justify="left",
                   style="BarDetail.TLabel").grid(row=0, column=1, sticky="ew")
-        ttk.Label(actions, textvariable=self.selection_status, style="BarDetail.TLabel").grid(
-            row=0, column=2, padx=10)
+        self.selection_label = ttk.Label(actions, textvariable=self.selection_status, style="BarDetail.TLabel")
+        self.selection_label.grid(row=0, column=2, padx=10)
         self.write_button = ttk.Button(actions, text="写入已勾选的 0 本", command=self._write, width=18,
                                         style="Secondary.TButton", state="disabled")
         self.write_button.grid(row=0, column=3)
@@ -268,8 +320,6 @@ class BookmarkWindow:
         ttk.Label(files, textvariable=self.current_file_summary, wraplength=265,
                   style="Muted.TLabel").pack(side="bottom", anchor="w", pady=(5, 0))
         self._scrollers(files, self.file_tree)
-        self.empty_files = ttk.Label(files, text="拖入 PDF 和目录 JSON\n或在上方选择文件后预览",
-                                     justify="center", style="Hint.TLabel", wraplength=240)
         self.file_tree.bind("<Button-1>", self._file_click)
         self.file_tree.bind("<space>", self._file_space)
         for sequence in ("<Control-a>", "<Control-A>"):
@@ -286,7 +336,33 @@ class BookmarkWindow:
         logs = ttk.Frame(self.view_tabs, padding=6)
         self.view_tabs.add(preview, text="书签与目标页")
         self.view_tabs.add(logs, text="处理记录")
-        bookmarks = ttk.Frame(preview, padding=(8, 7, 5, 5), style="Paper.TFrame")
+        self.manifest_page = ttk.Frame(self.view_tabs, padding=10, style="Paper.TFrame")
+        self.view_tabs.add(self.manifest_page, text="写入清单")
+        self.manifest_caption = tk.StringVar(master=self.root)
+        ttk.Label(self.manifest_page, text="本批写入范围", style="PaperHeading.TLabel").pack(anchor="w")
+        ttk.Label(self.manifest_page, textvariable=self.manifest_caption,
+                  style="PaperDetail.TLabel").pack(anchor="w", pady=(4, 10))
+        actions = ttk.Frame(self.manifest_page, style="Paper.TFrame")
+        actions.pack(side="bottom", fill="x", pady=(5, 0))
+        self.manifest_reason = tk.StringVar(master=self.root)
+        reason = ttk.Label(actions, textvariable=self.manifest_reason, style="PaperDetail.TLabel",
+                           justify="left", width=1)
+        reason.pack(side="left", fill="x", expand=True)
+        reason.bind("<Configure>", lambda event: reason.configure(wraplength=max(80, event.width))
+                    if str(reason.cget("wraplength")) != str(max(80, event.width)) else None)
+        ttk.Button(actions, text="定位文件", command=self._locate_manifest_file).pack(side="right")
+        self.manifest_tree = ttk.Treeview(self.manifest_page, columns=("name", "effect", "before", "after"),
+                                          show="headings", selectmode="browse")
+        for col, label, width in (("name", "PDF", 220), ("effect", "按当前设置", 140),
+                                  ("before", "原书签", 65), ("after", "拟写入", 65)):
+            self.manifest_tree.heading(col, text=label)
+            self.manifest_tree.column(col, width=width, minwidth=45, stretch=col=="name")
+        self._scrollers(self.manifest_page, self.manifest_tree)
+        self.manifest_tree.bind("<<TreeviewSelect>>", self._manifest_selected)
+        self.manifest_tree.bind("<Return>", self._locate_manifest_file)
+        self.manifest_tree.bind("<Double-1>", self._locate_manifest_file)
+        self.view_tabs.bind("<<NotebookTabChanged>>", self._refresh_manifest, add="+")
+        bookmarks = ttk.Frame(preview, padding=(12, 11, 10, 12), style="Sheet.TFrame")
         preview.add(bookmarks, weight=1)
         ttk.Label(bookmarks, text="书签目录", style="PaperHeading.TLabel").pack(anchor="w", pady=(0, 5))
         self.bookmark_tree = ttk.Treeview(bookmarks, columns=("printed", "pdf"), show="tree headings", selectmode="browse")
@@ -299,7 +375,7 @@ class BookmarkWindow:
         self.empty_bookmarks = ttk.Label(bookmarks, text="预览后选中一本 PDF 查看书签",
                                          justify="center", wraplength=200, style="Hint.TLabel")
         self.bookmark_tree.bind("<<TreeviewSelect>>", self._selected_bookmark)
-        page = ttk.Frame(preview, padding=(7, 7, 7, 4), style="Paper.TFrame")
+        page = ttk.Frame(preview, padding=(12, 11, 12, 12), style="Sheet.TFrame")
         preview.add(page, weight=2)
         preview_heading = ttk.Label(page, textvariable=self.preview_heading, width=1,
                                     anchor="w", style="PaperHeading.TLabel")
@@ -323,7 +399,7 @@ class BookmarkWindow:
         larger.pack(side="left")
         add_tooltip(larger, "放大原页预览。滚轮上下浏览，Ctrl+滚轮缩放。")
         page_caption = ttk.Label(page_tools, textvariable=self.page_status, width=1, wraplength=190,
-                                 style="PaperDetail.TLabel")
+                                 style="BarDetail.TLabel")
         page_caption.pack(side="left", fill="x", expand=True, padx=(6, 0))
         self._page_status_tip = add_tooltip(page_caption, self.page_status.get())
         self.image_canvas = tk.Canvas(page, name="pdf_page_canvas", background="white", highlightthickness=0)
@@ -335,40 +411,113 @@ class BookmarkWindow:
         self.image_canvas.bind("<Button-5>", self._preview_wheel)
         self.log = tk.Text(logs, wrap="none", state="disabled", font="TkTextFont")
         self._scrollers(logs, self.log)
+        self.view_tabs.bind("<<NotebookTabChanged>>", lambda _: self._refresh_empty_states(), add="+")
         self._backup_state()
         self._refresh_empty_states()
 
-    def _build_menus(self):
-        self.menu_bar = tk.Menu(self.root, tearoff=False)
-        self.edit_menu = tk.Menu(self.menu_bar, tearoff=False, postcommand=self._update_edit_menu)
-        self.menu_bar.add_cascade(label="编辑", menu=self.edit_menu)
-        self.view_menu = tk.Menu(self.menu_bar, tearoff=False, postcommand=self._update_view_menu)
+    def _build_menus(self, nav):
+        self._menu_origin = None
+        self.command_buttons = []
+        for index, label in enumerate(("编辑", "视图", "帮助")):
+            button = ttk.Menubutton(nav, text=label, direction="below", style="Command.TMenubutton")
+            button.grid(row=0, column=index, padx=1)
+            self.command_buttons.append(button)
+        for index, button in enumerate(self.command_buttons):
+            for key, step in (("<Left>", -1), ("<Right>", 1)):
+                other = self.command_buttons[(index + step) % len(self.command_buttons)]
+                button.bind(key, lambda event, target=other: target.focus_set() or "break")
+            for key in ("<Return>", "<Down>"):
+                button.bind(key, lambda event: event.widget.event_generate("<<Invoke>>") or "break")
+            button.bind("<Escape>", self._return_from_commands)
+        edit, view, help_button = self.command_buttons
+        self.edit_menu = tk.Menu(edit, tearoff=False, postcommand=self._update_edit_menu)
+        self.view_menu = tk.Menu(view, tearoff=False, postcommand=self._update_view_menu)
         self.theme_menu = tk.Menu(self.view_menu, tearoff=False)
         for label, name in (("日间模式", "light"), ("夜间模式", "dark"), ("护眼模式", "eye_care")):
             self.theme_menu.add_radiobutton(label=label, value=name, variable=self.theme, command=self._set_theme)
-        self.theme_menu.add_separator()
-        self.ui_scale_menu = tk.Menu(self.theme_menu, tearoff=False)
+        self.ui_scale_menu = tk.Menu(self.view_menu, tearoff=False)
         for label, scale in (("标准（100%）", 100), ("较大（110%）", 110), ("大字（125%）", 125)):
             self.ui_scale_menu.add_radiobutton(label=label, value=scale, variable=self.ui_scale,
                                                command=self._set_ui_scale)
-        self.theme_menu.add_cascade(label="界面字号", menu=self.ui_scale_menu)
         self.view_menu.add_cascade(label="外观", menu=self.theme_menu)
+        self.view_menu.add_cascade(label="界面字号", menu=self.ui_scale_menu)
+        self.view_menu.add_separator()
+        self.view_menu.add_checkbutton(label="窗口置顶", variable=self.topmost)
         self.view_menu.add_checkbutton(label="专注模式", variable=self._view_focus_mode,
                                        command=self._set_active_focus_mode)
         self.view_menu.add_command(label="恢复本页默认布局", command=self._reset_active_layout)
-        self.menu_bar.add_cascade(label="视图", menu=self.view_menu)
-        self.help_menu = tk.Menu(self.menu_bar, tearoff=False)
+        self.help_menu = tk.Menu(help_button, tearoff=False)
         self.help_menu.add_command(label="操作说明与快捷键…", command=self._show_help, accelerator="F1")
         self.help_menu.add_separator()
         self.help_menu.add_command(label="版本与更新…", command=self._show_updates)
-        self.menu_bar.add_cascade(label="帮助", menu=self.help_menu)
-        self.root.configure(menu=self.menu_bar)
+        self.help_menu.insert_command(1, label="自定义快捷键…", command=self._show_shortcuts)
+        for button, menu in zip(self.command_buttons, (self.edit_menu, self.view_menu, self.help_menu)):
+            button.configure(menu=menu)
+
+    def _remember_command_origin(self, event):
+        if (isinstance(event.widget, tk.Misc) and event.widget not in self.command_buttons
+                and str(event.widget) == str(self.root.tk.call("focus"))
+                and event.widget.winfo_toplevel() is self.root):
+            self._menu_origin = event.widget
+
+    def _command_target(self):
+        target = self.root.focus_get()
+        if target in self.command_buttons or target is None or isinstance(target, tk.Menu):
+            target = self._menu_origin
+        return target if target is not None and target.winfo_exists() and target.winfo_ismapped() else None
+
+    def _focus_commands(self, event=None):
+        if event is not None and event.state & 0x000d:  # Shift, Ctrl and Alt combinations belong to their controls.
+            return
+        if self.root.focus_get() in self.command_buttons:
+            return self._return_from_commands()
+        self._menu_origin = self.root.focus_get()
+        self.command_buttons[0].focus_set()
+        return "break"
+
+    def _return_from_commands(self, event=None):
+        target = self._command_target()
+        (target or self.nav_buttons[0]).focus_set()
+        return "break"
+
+    def _show_shortcuts(self):
+        if not self.closed:
+            dialog = show_help(self.root, self.theme.get())
+            dialog.show_shortcuts()
 
     def _active_editor(self):
         if (self.workspace_tabs.select() == str(self.editor_page)
                 and self.editor is not None and not self.editor.closed):
             return self.editor
         return None
+
+    def _fit_navigation(self, event):
+        if event.height != getattr(self, "_navigation_height", 0):
+            self._navigation_height = event.height
+            self.workspace_tabs.configure(padding=(0, event.height, 0, 0))
+
+    def _open_global_settings(self):
+        host = self.recognition_settings
+        if host.page is not None:
+            if self.workspace_tabs.select() != str(host.page):
+                if not self.closed and not self._workspace_busy():
+                    host.return_focus = self.root.focus_get()
+                    host.return_page = self.workspace_tabs.select()
+                    self._select_workspace(host.page)
+            return
+        self._show_recognition_settings()
+
+    def _show_recognition_settings(self, section="service", resume=None):
+        if not self.closed and not self._workspace_busy():
+            creating = self.recognition_settings.page is None
+            self.recognition_settings.open(section, resume)
+            if creating:
+                self._bind_workspace_navigation(self.recognition_settings.page)
+                refresh_theme_widgets(self.recognition_settings.page)
+
+    def _recognition_defaults_changed(self):
+        if self.editor is not None and not self.editor.closed:
+            self.editor.recognition_defaults_changed()
 
     def _workspace_busy(self):
         return self.busy or (self.editor is not None and not self.editor.closed and self.editor.busy)
@@ -396,6 +545,9 @@ class BookmarkWindow:
         return "break"
 
     def _switch_workspace(self, _event=None):
+        host = self.recognition_settings
+        if host.page is not None and self.workspace_tabs.select() == str(host.page):
+            return self._select_workspace(self.workspace_tabs.nametowidget(host.return_page))
         page = self.main_page if self.workspace_tabs.select() == str(self.editor_page) else self.editor_page
         return self._select_workspace(page)
 
@@ -416,7 +568,7 @@ class BookmarkWindow:
         return "break"
 
     def _edit_context(self):
-        focus = self.root.focus_get()
+        focus = self._command_target()
         if (self.workspace_tabs.select() == str(self.editor_page)
                 and self.editor is not None and not self.editor.closed
                 and focus is self.editor.tree):
@@ -425,18 +577,43 @@ class BookmarkWindow:
             return self
         return None
 
-    def _update_edit_menu(self):
-        self.edit_menu.delete(0, "end")
-        editor = self._active_editor()
+    def _text_commands(self, field):
+        editable = (field.instate(["!readonly", "!disabled"]) if isinstance(field, ttk.Entry)
+                    else str(field.cget("state")) == "normal")
+        copyable = not field.cget("show") and field.selection_present()
+        def invoke(event):
+            if field.winfo_exists() and field.winfo_ismapped():
+                field.focus_set()
+                field.event_generate(event)
+        for label, event, key, allowed in (
+                ("剪切", "<<Cut>>", "Ctrl+X", editable and copyable),
+                ("复制", "<<Copy>>", "Ctrl+C", copyable),
+                ("粘贴", "<<Paste>>", "Ctrl+V", editable),
+                ("全选文字", "<<SelectAll>>", "Ctrl+A", field.index("end") > 0)):
+            self.edit_menu.add_command(label=label, accelerator=key, command=lambda e=event: invoke(e),
+                                       state="normal" if allowed else "disabled")
+
+    def _list_commands(self, editor):
         context = self._edit_context()
         enabled = context is not None and not self._workspace_busy() and not context.closed
+        tree = editor.tree if editor else self.file_tree
         for label, action, key in (("选中全部", "select_all", "Ctrl+A"),
                                    ("清除选中", "clear", ""),
                                    ("删除所选目录项" if editor else "移除所选（保留文件）", "delete", "Delete")):
             if editor:
-                key = self.shortcut_profile.key({"select_all": "select_all", "clear": "clear", "delete": "delete"}[action])
+                key = self.shortcut_profile.key(action)
+            applicable = enabled and (tree.get_children() if action == "select_all" else tree.selection())
             self.edit_menu.add_command(label=label, command=lambda action=action: self._edit_action(action),
-                                       accelerator=key, state="normal" if enabled else "disabled")
+                                       accelerator=key, state="normal" if applicable else "disabled")
+
+    def _update_edit_menu(self):
+        self.edit_menu.delete(0, "end")
+        editor = self._active_editor()
+        target = self._command_target()
+        if isinstance(target, (tk.Entry, ttk.Entry)) and not isinstance(target, ttk.Combobox):
+            self._text_commands(target)
+        else:
+            self._list_commands(editor)
         if editor is None:
             return
         available = editor is not None and not self.closed and not self._workspace_busy()
@@ -453,7 +630,7 @@ class BookmarkWindow:
         label = "版本与更新…"
         if offer is not None:
             label += f"（发现 v{offer.version}）"
-        self.help_menu.entryconfigure(2, label=label)
+        self.help_menu.entryconfigure("end", label=label)
 
     def _edit_action(self, action):
         context = self._edit_context()
@@ -480,20 +657,34 @@ class BookmarkWindow:
             self.write_options.grid()
         else:
             self.write_options.grid_remove()
-        self.write_options_button.configure(text="写入设置 ▾" if self._write_options_open else "写入设置 ▸")
+        self._apply_focus_mode()
+
+    def _toggle_intake(self):
+        self._intake_open = not self._intake_open
+        self._apply_focus_mode()
 
     def _apply_focus_mode(self):
-        if self.focus_mode.get():
+        if self._landing_active:
+            self.source_tabs.pack(in_=self.intake_card, fill="x", before=self.landing_actions)
+        elif self.focus_mode.get():
+            self.intake_button.pack_forget()
             self.source_tabs.pack_forget()
+        else:
+            self.intake_button.state(["selected" if self._intake_open else "!selected"])
+            self.intake_button.pack(side="left", padx=6)
+            if self._intake_open:
+                self.source_tabs.pack(in_=self._queue_tools.master, fill="x", pady=(0, 8), before=self._queue_tools)
+            else:
+                self.source_tabs.pack_forget()
+        if self.focus_mode.get() or self._landing_active and not self._write_options_open:
             self.write_options.grid_remove()
             self.settings_row.pack_forget()
         else:
-            self.source_tabs.pack(fill="x", pady=(0, 8), before=self._queue_tools)
             self.settings_row.pack(fill="x", before=self._write_actions)
             if self._write_options_open:
                 self.write_options.grid()
-        self.write_options_button.configure(
-            text="写入设置 ▾" if self._write_options_open and not self.focus_mode.get() else "写入设置 ▸")
+        self.write_options_button.state(["selected" if self._write_options_open and not self.focus_mode.get()
+                                        else "!selected"])
 
     def _active_focus_context(self):
         if (self.workspace_tabs.select() == str(self.editor_page)
@@ -503,6 +694,9 @@ class BookmarkWindow:
 
     def _update_view_menu(self):
         self._view_focus_mode.set(self.focus_mode.get())
+        settings_active = self.workspace_tabs.select() == str(self.recognition_settings.page)
+        for label in ("专注模式", "恢复本页默认布局"):
+            self.view_menu.entryconfigure(label, state="disabled" if settings_active else "normal")
 
     def _set_active_focus_mode(self):
         self.focus_mode.set(self._view_focus_mode.get())
@@ -552,18 +746,73 @@ class BookmarkWindow:
             self.status.set(f"无法打开所在文件夹：{error}")
 
     def _refresh_empty_states(self):
-        if self.items:
-            self.empty_files.configure(text="没有匹配的文件\n可清除筛选查看全部")
-        else:
-            self.empty_files.configure(text="拖入 PDF 和目录 JSON\n或在上方选择文件后预览")
+        if self._solo_book is not None and not self.busy:
+            record = next(iter(self.items.values())) if len(self.items) == 1 else None
+            if not record or not record["ready"] or record["pdf_path"] != self._solo_book:
+                self._set_queue_visible(True)
+                self.queue_toggle.grid_remove()
+                self._solo_book = None
+        has_log = not self.items and self.log.compare("end-1c", ">", "1.0")
+        landing = not self.items and not (has_log and self.view_tabs.select() == str(self.log.master))
+        if self.busy and not self.items:
+            landing = self._landing_active
+        if landing != self._landing_active:
+            self._landing_active = landing
+            self.empty_files.place_forget()
+            self.empty_files.pack_forget()
+            if landing:
+                self.main_body.pack_forget()
+                self.file_landing.pack(fill="both", expand=True)
+                self.empty_files.configure(text="可直接拖入 PDF 和目录 JSON", style="PaperDetail.TLabel")
+                self.empty_files.pack(in_=self.intake_card, anchor="w", before=self.landing_actions, pady=(3, 12))
+                self.file_path_button.grid_remove()
+                self.selection_label.grid_remove()
+                self.write_button.grid_remove()
+            else:
+                self.file_landing.pack_forget()
+                self.main_body.pack(fill="both", expand=True)
+                self.empty_files.configure(text="没有匹配的文件，可清除筛选查看全部")
+                self.file_path_button.grid()
+                self.selection_label.grid()
+                self.write_button.grid()
+            self._apply_focus_mode()
+        if landing and has_log and not self.landing_log.winfo_manager():
+            self.landing_log.pack(side="right")
+        if landing:
+            return
         for hint, target, empty in (
                 (self.empty_files, self.file_tree, not self.file_tree.get_children()),
                 (self.empty_bookmarks, self.bookmark_tree, not self.bookmark_rows),
                 (self.empty_page, self.image_canvas, self._preview_target is None)):
             if empty:
                 hint.place(in_=target, relx=.5, rely=.42, anchor="center")
+                hint.lift()
             else:
                 hint.place_forget()
+
+    def _show_landing_log(self):
+        self.view_tabs.select(self.log.master)
+        self._refresh_empty_states()
+
+    def _set_queue_visible(self, visible):
+        current = str(self.queue_pane) in self.main_body.panes()
+        if visible == current:
+            return
+        width = self.main_body.winfo_width()
+        if visible:
+            self.main_body.insert(0, self.queue_pane, weight=1)
+            if self._queue_ratio is not None and width > 1:
+                self.main_body.sashpos(0, round(width * self._queue_ratio))
+        else:
+            if width > 1:
+                self._queue_ratio = self.main_body.sashpos(0) / width
+            self.main_body.forget(self.queue_pane)
+        self.queue_toggle.state(["selected" if visible else "!selected"])
+
+    def _toggle_solo_queue(self):
+        show = str(self.queue_pane) not in self.main_body.panes()
+        self._set_queue_visible(show)
+        (self.file_tree if show else self.bookmark_tree).focus_set()
 
     def _build_file_context_menu(self):
         menu = self.file_context_menu = tk.Menu(self.file_tree, tearoff=False)
@@ -645,10 +894,18 @@ class BookmarkWindow:
 
     def _set_theme(self):
         apply_theme(self.root, self.theme.get())
+        self._theme_caption()
         try:
             self._save_settings()
         except OSError as error:
             messagebox.showwarning("设置未保存", f"无法保存外观设置：{error}", parent=self.root)
+
+    def _theme_caption(self):
+        if self.titlebar_pin.native is not None:
+            from ui_theme import PALETTES
+            theme = self.theme.get()
+            p = PALETTES[theme]
+            self.titlebar_pin.native.theme_caption(theme == "dark", p["masthead"], p["masthead_text"])
 
     def _set_ui_scale(self):
         apply_ui_scale(self.root, self.ui_scale.get())
@@ -740,10 +997,22 @@ class BookmarkWindow:
                 return
         if selected == self._active_workspace:
             return
+        host = self.recognition_settings
+        if host.page is not None and self._active_workspace == str(host.page):
+            host.resume = None
+            host.page.continuing = False
+            host.page.save_button.configure(text="保存并返回")
+        if host.page is not None and selected == str(host.page) and self._active_workspace in (
+                str(self.editor_page), str(self.main_page)):
+            if host.return_page != self._active_workspace:
+                host.return_focus = None
+            host.return_page = self._active_workspace
         if self._active_workspace == str(self.editor_page) and self.root.winfo_ismapped():
             if self.editor is not None and not self.editor.closed:
                 self.editor._persist_settings()
         self._active_workspace = selected
+        for button, page in zip(self.nav_buttons, (self.main_page, self.editor_page, host.page)):
+            button.state(["selected"] if selected == str(page) else ["!selected"])
         animate_workspace_marker(self.workspace_tabs, self._tab_transition)
 
     def _editor_closed(self):
@@ -826,7 +1095,8 @@ class BookmarkWindow:
                                   host=self.editor_page, on_closed=self._editor_closed,
                                   task_guard=self._editor_task_blocked, theme_var=self.theme,
                                   on_theme_changed=self._set_theme, topmost_var=self.topmost,
-                                  focus_var=self.focus_mode)
+                                  focus_var=self.focus_mode, recognition_profile=self.recognition_profile,
+                                  open_settings=self._show_recognition_settings)
         if self.editor is not None:
             self._bind_workspace_navigation(self.editor.window)
             self.workspace_tabs.select(self.editor_page)
@@ -858,13 +1128,15 @@ class BookmarkWindow:
         self._preview()
 
     def _register_drop(self):
-        for widget in (self.root, self.source_tabs, self.file_tree, self.bookmark_tree,
+        for widget in (self.root, self.file_landing, self.intake_card, self.source_tabs, self.file_tree, self.bookmark_tree,
                        self.image_canvas, self.log, self.empty_files, self.empty_bookmarks, self.empty_page):
             if hasattr(widget, "drop_target_register"):
                 widget.drop_target_register(DND_FILES)
                 widget.dnd_bind("<<Drop>>", self._on_drop)
 
     def _on_drop(self, event):
+        if self.workspace_tabs.select() == str(self.recognition_settings.page):
+            return REFUSE_DROP
         if (self.workspace_tabs.select() == str(self.editor_page)
                 and self.editor is not None and not self.editor.closed):
             return self.editor._on_drop(event)
@@ -1134,6 +1406,78 @@ class BookmarkWindow:
     def _checked_items(self):
         return [(iid, item) for iid, item in self.items.items() if item["checked"] and item["ready"] and item["plan"]]
 
+    def _write_targets(self, selected):
+        return [(iid, item) for iid, item in selected
+                if self.existing.get() == "替换已有书签" or not item["plan"].existing]
+
+    def _manifest_selected(self, _event=None):
+        selection = self.manifest_tree.selection()
+        item = self.items.get(selection[0]) if selection else None
+        if not item:
+            self.manifest_reason.set("选择文件可查看处理原因。")
+            return
+        result = item.get("write_result") or {}
+        reason = item.get("error") or result.get("error") or item["state"]
+        if item["ready"] and item["plan"] and not item.get("error") and not result:
+            if not item["checked"]:
+                reason = "这本 PDF 未勾选，本次写入会保留原书签。"
+            elif item["plan"].existing and self.existing.get() != "替换已有书签":
+                reason = "已有书签，当前写入策略会跳过这本 PDF。"
+            else:
+                reason = "按当前勾选和写入设置，将使用预览中的目录。"
+        self.manifest_reason.set(str(reason))
+
+    def _locate_manifest_file(self, event=None):
+        row = self.manifest_tree.identify_row(event.y) if event and event.type == tk.EventType.ButtonPress else None
+        selected = self.manifest_tree.selection()
+        iid = row or (selected[0] if selected else None)
+        if self.busy or iid not in self.items:
+            return "break"
+        self.manifest_tree.selection_set(iid)
+        self._manifest_selected()
+        if not self._file_matches_filter(self.items[iid]):
+            self._clear_file_filters()
+        self._set_queue_visible(True)
+        self.file_tree.selection_set(iid)
+        self.file_tree.focus(iid)
+        self.file_tree.see(iid)
+        self._selected_file()
+        self.file_tree.focus_set()
+        self.status.set(self.items[iid]["pdf_path"].name + " · " + self.manifest_reason.get())
+        return "break"
+
+    def _refresh_manifest(self, _event=None):
+        if self.view_tabs.select() != str(self.manifest_page):
+            return
+        selected = self._checked_items()
+        checked = dict(selected)
+        targets = dict(self._write_targets(selected))
+        rows = []
+        for iid, item in self.items.items():
+            plan = item["plan"]
+            if iid in targets:
+                effect = "替换书签" if plan.existing else "添加书签"
+            elif iid in checked:
+                effect = "跳过已有书签"
+            elif item["error"] or not item["ready"]:
+                effect = item["state"]
+            else:
+                effect = "未勾选"
+            rows.append((iid, item["pdf_path"].name, effect, len(plan.existing) if plan else "—",
+                         len(plan.rows) if iid in targets else "—"))
+        if rows == self._manifest_rows:
+            self._manifest_selected()
+            return
+        self._manifest_rows = rows
+        self.manifest_caption.set(f"将写入 {len(targets)} 本　·　按策略跳过 {len(checked)-len(targets)} 本　·　共 {len(rows)} 本")
+        selected_row = self.manifest_tree.selection()
+        self.manifest_tree.delete(*self.manifest_tree.get_children())
+        for iid, *values in rows:
+            self.manifest_tree.insert("", "end", iid=iid, values=values)
+        if selected_row and self.manifest_tree.exists(selected_row[0]):
+            self.manifest_tree.selection_set(selected_row[0])
+        self._manifest_selected()
+
     def _update_write_button(self):
         selected = sum(iid in self.items for iid in self.file_tree.selection())
         checked = sum(item['checked'] for item in self.items.values())
@@ -1141,13 +1485,16 @@ class BookmarkWindow:
         hidden = sum(item["checked"] for iid, item in self.items.items() if iid not in visible)
         self.selection_status.set(f"选中 {selected} 本 · 勾选写入 {checked} 本" +
                                   (f"（筛选隐藏 {hidden} 本）" if hidden else ""))
-        writable = len(self._checked_items())
-        ready = writable > 0 and not self.busy
-        label = "勾选项须先预览" if checked and not writable else f"写入已勾选的 {writable} 本"
+        eligible = self._checked_items()
+        writable = len(self._write_targets(eligible))
+        ready = bool(eligible) and not self.busy
+        label = ("查看跳过原因" if eligible and not writable else
+                 "勾选项须先预览" if checked and not writable else f"写入已勾选的 {writable} 本")
         self.write_button.configure(state="normal" if ready else "disabled",
                                     text=label, width=18,
                                     style="Accent.TButton" if ready else "Secondary.TButton")
         self.preview_button.configure(style="Secondary.TButton" if ready else "Accent.TButton")
+        self._refresh_manifest()
         self._refresh_empty_states()
 
     def _set_busy(self, busy):
@@ -1179,9 +1526,9 @@ class BookmarkWindow:
                     "removed": set(self._removed_files),
                     "checked": {self._key(item["pdf_path"]): item["checked"] for item in self.items.values()}}
         self.plans = []
+        self._set_busy(True)
         self._clear_bookmarks()
         self._replace_items([])
-        self._set_busy(True)
         self.status.set("正在校验目录；PDF 不会被修改…")
         self._append("\n开始预览（只读）")
         self.executor.submit(self._preview_worker, snapshot)
@@ -1414,7 +1761,7 @@ class BookmarkWindow:
         if not selected:
             return
         existing = "replace" if self.existing.get() == "替换已有书签" else "skip"
-        targets = [(iid, item) for iid, item in selected if existing == "replace" or not item["plan"].existing]
+        targets = self._write_targets(selected)
         if not targets:
             messagebox.showinfo("没有待写入文件", "勾选的 PDF 都已有书签，按当前策略会跳过。", parent=self.root)
             return
@@ -1528,6 +1875,12 @@ class BookmarkWindow:
                     if self.file_tree.get_children():
                         self.file_tree.selection_set(self.file_tree.get_children()[0])
                         self._selected_file()
+                        if len(self.items) == 1 and self.mode.get() == "single":
+                            item = next(iter(self.items.values()))
+                            if item["ready"] and item["pdf_path"] != self._solo_book:
+                                self._solo_book = item["pdf_path"]
+                                self.queue_toggle.grid()
+                                self._set_queue_visible(False)
                     if payload:
                         messagebox.showerror("部分文件无法预览", "\n".join(payload[:3]) + "\n详情见处理记录。", parent=self.root)
                 elif kind == "render_done":
@@ -1639,6 +1992,8 @@ class BookmarkWindow:
         except OSError as error:
             messagebox.showwarning("设置未保存", f"无法保存设置：{error}\n本次文件处理结果不受影响。", parent=self.root)
         self.closed = True
+        self.recognition_profile.session_key = ""
+        self.recognition_settings.on_saved = self.recognition_settings.resume = None
         self.session_cache.clear()
         if self._file_details is not None and self._file_details.window.winfo_exists():
             self._file_details.close()

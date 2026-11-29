@@ -3,6 +3,7 @@
 import gc
 from pathlib import Path
 import tempfile
+import time
 import tkinter as tk
 from tkinter import ttk
 import unittest
@@ -164,6 +165,22 @@ class MainCompactLayoutTests(unittest.TestCase):
                 warning.reset_mock()
 
     def test_primary_actions_and_expanded_controls_fit_minimum_in_both_themes(self):
+        from test_gui import make_pdf, make_toc
+        pdf = self.settings.with_suffix(".pdf")
+        toc = pdf.with_suffix(".toc.json")
+        make_pdf(pdf)
+        make_toc(toc)
+        self.main._handle_drop_paths([pdf, toc])
+        self.root.update_idletasks()
+        self.assertTrue(self.main.preview_button.winfo_ismapped())
+        self.main.preview_button.invoke()
+        deadline = time.monotonic() + 5
+        while self.main.busy and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(.01)
+        self.assertTrue(self.main.plans)
+        self.main.queue_toggle.invoke()
+        self.main.intake_button.invoke()
         self.root.maxsize(2000, 1400)
         for theme in ("light", "dark"):
             self.main.theme.set(theme)

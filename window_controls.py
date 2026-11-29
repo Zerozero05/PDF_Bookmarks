@@ -61,6 +61,15 @@ class _WindowsCaption:
     def enabled(self):
         return bool(self.api.IsWindowEnabled(self.owner))
 
+    def theme_caption(self, dark, background, foreground):
+        # Unsupported color attributes are ignored by older Windows versions.
+        setter = ctypes.windll.dwmapi.DwmSetWindowAttribute
+        setter.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        for attr, value in ((20, int(dark)), (35, int.from_bytes(bytes.fromhex(background[1:]), "little")),
+                            (36, int.from_bytes(bytes.fromhex(foreground[1:]), "little"))):
+            color = wintypes.DWORD(value)
+            setter(self.owner, attr, ctypes.byref(color), ctypes.sizeof(color))
+
     def set_topmost(self, pinned):
         # Tk changes the owner's topmost band without promoting this native
         # owned popup. Promote the button without reordering its owner above
@@ -99,7 +108,7 @@ class TitlebarPin:
                     self.popup.destroy()
                 self.popup = self.native = None
         self.button = ttk.Button(self.popup if self.popup is not None else root,
-                                 width=8, takefocus=False, command=self._toggle)
+                                 width=7, takefocus=False, command=self._toggle, style="Caption.TButton")
         if self.popup is not None:
             self.button.pack(fill="both", expand=True)
         else:
@@ -113,8 +122,8 @@ class TitlebarPin:
 
     def _refresh(self, *_):
         pinned = self.variable.get()
-        self.button.configure(text="取消置顶" if pinned else "置顶",
-                              style="Accent.TButton" if pinned else "TButton")
+        self.button.configure(text="取消置顶" if pinned else "置顶")
+        self.button.state(["selected" if pinned else "!selected"])
         self._queue_topmost()
 
     def _queue_topmost(self, event=None):

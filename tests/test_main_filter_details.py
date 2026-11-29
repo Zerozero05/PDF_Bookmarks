@@ -146,7 +146,8 @@ class MainFilterDetailsTests(unittest.TestCase):
 
     def test_input_rail_and_write_footer_remain_separate_across_focus_changes(self):
         self.load()
-        self.assertIs(self.main.source_tabs.master, self.main.file_tree.master)
+        self.main.intake_button.invoke()
+        self.assertEqual(str(self.main.source_tabs.pack_info()["in"]), str(self.main.file_tree.master))
         for focused in (False, True, False):
             self.main.focus_mode.set(focused)
             self.root.update()
@@ -157,6 +158,26 @@ class MainFilterDetailsTests(unittest.TestCase):
         self.assertFalse(self.main._checked_items())
         self.main.file_actions_menu.invoke("全勾选")
         self.assertEqual(len(self.main._checked_items()), 3)
+
+    def test_single_preview_and_batch_use_same_queue_without_losing_checks(self):
+        main = self.main
+        self.root.update()
+        self.assertTrue(main.file_landing.winfo_ismapped())
+        main._handle_drop_paths(self.inputs[:2])
+        main._preview()
+        self.pump(lambda: not main.busy)
+        self.assertEqual(len(main.main_body.panes()), 1)
+        checked = main._checked_items()
+        self.assertEqual(len(checked), 1)
+        main.queue_toggle.invoke()
+        self.root.update()
+        self.assertTrue(main.file_tree.winfo_ismapped())
+        self.assertEqual(main._checked_items(), checked)
+        main.queue_toggle.invoke()
+        self.assertEqual(len(main.main_body.panes()), 1)
+        self.load()
+        self.assertEqual(len(main.main_body.panes()), 2)
+        self.assertFalse(main.queue_toggle.winfo_ismapped())
 
 
 if __name__ == "__main__":

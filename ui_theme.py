@@ -16,34 +16,43 @@ import zlib
 
 PALETTES = {
     "light": {
-        "background": "#f3f1eb", "surface": "#fffefb", "foreground": "#223335",
+        "background": "#edf0f4", "surface": "#fffefa", "foreground": "#222e3e",
         "muted": "#3b4544", "border": "#d0d4cf", "edge": "#757f79", "input_background": "#fffffc",
-        "heading": "#e6eaeb", "hover": "#e7eeea", "disabled": "#58625d", "accent": "#38746d",
-        "action": "#204f50", "action_foreground": "#ffffff", "accent_active": "#193f41",
-        "checkmark": "#f4fffb", "selected_background": "#daeae7", "selected_foreground": "#203536",
+        "heading": "#e6eaf1", "hover": "#e3eaf3", "disabled": "#56616e", "accent": "#425f85",
+        "action": "#304969", "action_foreground": "#ffffff", "accent_active": "#273b55",
+        "checkmark": "#f8fbff", "selected_background": "#d9e7f6", "selected_foreground": "#213248",
         "pending": "#69430e", "context": "#43504d", "error": "#76384e", "success": "#31503b",
         "masthead": "#f7f7f4", "masthead_text": "#223335", "masthead_hint": "#3b4544",
-        "paper_surround": "#daddd7", "chapter": "#f1f1eb",
+        "document_bar": "#e0e8f4", "document_text": "#25344c",
+        "paper_surround": "#d9dee3", "chapter": "#f2ede3",
+        "write_end": "#abbfe4", "write_ink": "#2e4971",
+        "review_bar": "#f3e6d9", "review_end": "#e2bfae", "review_ink": "#6b3e2f",
     },
     "dark": {
-        "background": "#202529", "surface": "#2b3236", "foreground": "#edf1ee",
+        "background": "#20252d", "surface": "#2b3139", "foreground": "#eff1f6",
         "muted": "#c2c9cd", "border": "#465255", "edge": "#849294", "input_background": "#272d31",
-        "heading": "#343d43", "hover": "#364044", "disabled": "#a8b1b1", "accent": "#98cfc5",
-        "action": "#91cbc2", "action_foreground": "#162927", "accent_active": "#abdcd4",
-        "checkmark": "#152d29", "selected_background": "#304e51", "selected_foreground": "#edf1ee",
+        "heading": "#343e4b", "hover": "#384351", "disabled": "#afb6be", "accent": "#abbee7",
+        "action": "#b7c7ec", "action_foreground": "#20283c", "accent_active": "#cbd8f4",
+        "checkmark": "#20283c", "selected_background": "#384963", "selected_foreground": "#f0f3fa",
         "pending": "#ebcb94", "context": "#cbd2cf", "error": "#eeadbf", "success": "#b6d7b5",
         "masthead": "#282f32", "masthead_text": "#edf1ee", "masthead_hint": "#c5cccd",
-        "paper_surround": "#292d2f", "chapter": "#30383a",
+        "document_bar": "#303c50", "document_text": "#f2f1f1",
+        "paper_surround": "#242a33", "chapter": "#383639",
+        "write_end": "#4c6187", "write_ink": "#bbcff2",
+        "review_bar": "#403437", "review_end": "#694c4e", "review_ink": "#f2c6b5",
     },
     "eye_care": {
-        "background": "#c9ccbe", "surface": "#e0e3d8", "foreground": "#253331",
+        "background": "#cbd0c1", "surface": "#e1e3d6", "foreground": "#283328",
         "muted": "#29372f", "border": "#acb5a7", "edge": "#657166", "input_background": "#ebede4",
         "heading": "#d3d8cf", "hover": "#d6decf", "disabled": "#47554c", "accent": "#426961",
         "action": "#345955", "action_foreground": "#ffffff", "accent_active": "#294a47",
         "checkmark": "#f8fff7", "selected_background": "#bed3cb", "selected_foreground": "#1f3532",
         "pending": "#573b13", "context": "#384337", "error": "#59243b", "success": "#1f3d26",
-        "masthead": "#d9ded3", "masthead_text": "#253331", "masthead_hint": "#303d36",
-        "paper_surround": "#c2c7bb", "chapter": "#d8dccd",
+        "masthead": "#dce0d1", "masthead_text": "#253331", "masthead_hint": "#303d36",
+        "document_bar": "#d2ded4", "document_text": "#26392f",
+        "paper_surround": "#bfc6bc", "chapter": "#e1dac8",
+        "write_end": "#a9c5b6", "write_ink": "#28493e",
+        "review_bar": "#e2d7bf", "review_end": "#cbb08b", "review_ink": "#543d26",
     },
 }
 
@@ -92,6 +101,11 @@ def _settings(palette, rowheight, scale=100):
             "selectbackground": p["selected_background"], "selectforeground": p["selected_foreground"],
         }},
         "TFrame": {"configure": {"background": p["background"]}},
+        "DocumentBar.TFrame": {"configure": {"background": p["document_bar"]}},
+        "DocumentTitle.TLabel": {"configure": {"font": "PdfWorkspaceTitle", "background": p["document_bar"],
+                                               "foreground": p["document_text"]}},
+        "DocumentName.TLabel": {"configure": {"font": "PdfBody", "background": p["document_bar"],
+                                              "foreground": p["document_text"]}},
         "Toolbar.TFrame": {"configure": {"background": p["masthead"]}},
         "BarHeading.TLabel": {"configure": {"background": p["masthead"], "foreground": p["masthead_text"],
                                              "font": "PdfOutlineTitle"}},
@@ -99,6 +113,9 @@ def _settings(palette, rowheight, scale=100):
         "BarInset.TFrame": {"configure": {"background": p["masthead"]}},
         "Masthead.TFrame": {"configure": {"background": p["masthead"]}},
         "Paper.TFrame": {"configure": {"background": p["surface"]}},
+        "Sheet.TFrame": {"configure": {"background": p["surface"]}},
+        "Paper.TCheckbutton": {"configure": {"background": p["surface"]},
+                               "map": {"background": [("active", p["surface"])]}},
         "Zoom.TFrame": {"configure": {"background": p["surface"]}},
         "Zoom.TButton": {"configure": {"background": p["surface"], "foreground": p["foreground"]},
                          "map": {"background": button_background, "foreground": disabled}},
@@ -115,6 +132,7 @@ def _settings(palette, rowheight, scale=100):
         "TLabel": {"configure": {"font": "PdfBody", "background": p["background"], "foreground": p["foreground"]},
                    "map": {"foreground": disabled}},
         "Title.TLabel": {"configure": {"font": "PdfOutlineTitle", "foreground": p["foreground"]}},
+        "SettingsTitle.TLabel": {"configure": {"font": "PdfWorkspaceTitle", "foreground": p["foreground"]}},
         "Section.TLabel": {"configure": {"font": "PdfOutlineTitle", "foreground": p["foreground"]}},
         "Muted.TLabel": {"configure": {"foreground": p["muted"]}},
         "Hint.TLabel": {"configure": {"background": p["surface"], "foreground": p["muted"]}},
@@ -125,7 +143,8 @@ def _settings(palette, rowheight, scale=100):
         "TLabelframe": {"configure": {"background": p["background"], "bordercolor": p["border"],
                                        "borderwidth": 1, "relief": "solid"}},
         "TLabelframe.Label": {"configure": {"background": p["background"], "foreground": p["foreground"]}},
-        "TNotebook": {"configure": {"background": p["background"], "bordercolor": p["border"]}},
+        "TNotebook": {"configure": {"background": p["background"], "borderwidth": 0},
+                      "layout": [("Frame.border", {"sticky": "nswe"})]},
         "TNotebook.Tab": {
             "configure": {"padding": (10, 4), "font": "PdfBody", "background": p["background"], "foreground": p["muted"]},
             # Clam otherwise replaces this padding when a tab is selected.
@@ -134,6 +153,13 @@ def _settings(palette, rowheight, scale=100):
                     "foreground": [("disabled", p["disabled"]), ("selected", p["foreground"])]},
         },
         "Workspace.TNotebook": {"configure": {"borderwidth": 0, "tabmargins": (8, 4, 0, 3)}},
+        "WorkspaceBody.TNotebook": {"configure": {"borderwidth": 0, "tabmargins": 0}},
+        "WorkspaceBody.TNotebook.Tab": {"layout": [("null", {"sticky": ""})],
+                                       "configure": {"padding": (0, 0), "borderwidth": 0}},
+        "SettingsPanel.TNotebook": {"configure": {"tabposition": "wn", "tabmargins": (0, 0, 12, 0),
+                                                  "borderwidth": 0}},
+        "SettingsPanel.TNotebook.Tab": {"configure": {"padding": (12, 9), "font": "PdfBody"},
+                                       "map": {"padding": []}},
         "Workspace.TNotebook.Tab": {
             "configure": {"padding": (12, 5), "background": p["background"], "foreground": p["muted"],
                           "borderwidth": 0, "font": "PdfBody"},
@@ -189,9 +215,11 @@ def _settings(palette, rowheight, scale=100):
         "TPanedwindow": {"configure": {"background": p["background"]}},
         "Treeview": {
             "configure": {"rowheight": rowheight, "font": "PdfBody", "background": p["surface"],
-                          "fieldbackground": p["surface"], "foreground": p["foreground"], "bordercolor": p["border"]},
+                          "fieldbackground": p["surface"], "foreground": p["foreground"], "borderwidth": 1,
+                          **{edge: p["surface"] for edge in ("bordercolor", "lightcolor", "darkcolor")}},
             "map": {"background": [("selected", p["selected_background"])],
-                    "foreground": [("selected", p["selected_foreground"]), ("disabled", p["disabled"])]},
+                    "foreground": [("selected", p["selected_foreground"]), ("disabled", p["disabled"])],
+                    **{edge: [("focus", p["accent"])] for edge in ("bordercolor", "lightcolor", "darkcolor")}},
         },
         "Review.Treeview": {"configure": {"rowheight": rowheight}},
         "Treeview.Heading": {"configure": {"padding": (6, 4), "relief": "flat", "borderwidth": 0,
@@ -199,6 +227,15 @@ def _settings(palette, rowheight, scale=100):
                              "map": {"background": [("active", p["hover"])]}},
     }
     settings["Primary.TButton"] = dict(settings["Accent.TButton"])
+    settings["Command.TMenubutton"] = {"configure": {
+        "padding": (8, 5), "font": "PdfBody", "foreground": p["masthead_text"]}}
+    settings["Caption.TButton"] = {"configure": {
+        "padding": (4, 1), "foreground": p["masthead_text"]},
+        "map": {"foreground": [("selected", p["selected_foreground"])]}}
+    for role, ink in (("Write", "write_ink"), ("Review", "review_ink"), ("Settings", "selected_foreground")):
+        settings[role + ".Navigation.TButton"] = {
+            "configure": {"padding": (10, 3), "foreground": p["masthead_text"]},
+            "map": {"foreground": [("selected", p[ink])]}}
     settings["Invalid.TEntry"] = {
         "configure": {"bordercolor": p["error"], "lightcolor": p["error"], "darkcolor": p["error"]},
         "map": {option: [("disabled", p["border"]), ("!disabled", p["error"])]
@@ -223,6 +260,11 @@ def _settings(palette, rowheight, scale=100):
                 "bordercolor": control_border},
     }
     settings["Document.TButton"] = dict(settings["Document.TMenubutton"])
+    for role, tint, ink in (("Write", "document_bar", "write_ink"), ("Review", "review_bar", "review_ink")):
+        settings[role + ".DocumentBar.TFrame"] = {"configure": {"background": p[tint]}}
+        settings[role + ".DocumentTitle.TLabel"] = {"configure": {"background": p[tint], "foreground": p[ink]}}
+        settings[role + ".DocumentName.TLabel"] = {"configure": {"background": p[tint], "foreground": p["document_text"]}}
+        settings[role + ".Rule.TFrame"] = {"configure": {"background": p[ink]}}
     for name in ("TCheckbutton", "TRadiobutton"):
         settings[name] = {"configure": {"padding": (2, 2), "background": p["background"],
                                          "foreground": p["foreground"], "indicatorbackground": p["input_background"],
@@ -241,10 +283,11 @@ def _settings(palette, rowheight, scale=100):
             configure = definition.get("configure", {})
             if "padding" in configure:
                 configure["padding"] = tuple(round(value * scale / 100) for value in configure["padding"])
-    for name in ("TButton", "TMenubutton"):
-        x, y = settings[name]["configure"]["padding"]
-        # Shift the label inside the same hit area during a press.
-        settings[name]["map"]["padding"] = [("pressed", "!disabled", (x, y + 1, x, y - 1))]
+    for name, definition in settings.items():
+        if name.endswith(("TButton", "TMenubutton")) and "padding" in definition.get("configure", {}):
+            x, y = definition["configure"]["padding"]
+            # Each role keeps its own width when pressed, including after changing font size.
+            definition.setdefault("map", {})["padding"] = [("pressed", "!disabled", (x, y + 1, x, y - 1))]
     return settings
 
 
@@ -286,7 +329,8 @@ def _checkbutton_images(root, palette, size, existing=None):
     return images
 
 
-def _rounded_face(owner, fill, outline, thickness, backdrop, inset=(0, 0), tile=(64, 28), radius=4):
+def _rounded_face(owner, fill, outline, thickness, backdrop, inset=(0, 0), tile=(64, 28), radius=4,
+                  *, solid_corners=False):
     """Keep corners small and the solid centre wide for Tk's tiled painting."""
     size = max(13, 2 * radius + 3)
     radius = min(radius, size / 2 - max(inset))
@@ -304,7 +348,7 @@ def _rounded_face(owner, fill, outline, thickness, backdrop, inset=(0, 0), tile=
             # Antialias the rim against the local surface at creation time.
             # Binary transparency preserves corners and avoids per-paint alpha blending.
             row.extend(round(g + (a + (b - a) * blend - g) * alpha) for g, a, b in zip(ground, rim, inside))
-            row.append(255 if alpha else 0)
+            row.append(255 if solid_corners or alpha else 0)
         middle = 4 * (size // 2)
         rows.append(b"\0" + row[:middle] + row[middle:middle + 4] * (tile[0] - size + 1) + row[middle + 4:])
 
@@ -318,43 +362,145 @@ def _rounded_face(owner, fill, outline, thickness, backdrop, inset=(0, 0), tile=
     return tk.PhotoImage(master=owner, data=png, format="png")
 
 
+def _intro_art(owner, palette, role):
+    """Small opaque image shared by all intake headers of this theme."""
+    p = palette
+    write = role == "Write"
+    base = p["document_bar" if write else "review_bar"]
+    end = p["write_end" if write else "review_end"]
+    ink = p["write_ink" if write else "review_ink"]
+    start_rgb, end_rgb = (bytes.fromhex(c[1:]) for c in (base, end))
+    width, height = 216, 74
+    # The left edge meets a flat tint. Crop one shifted scanline per row.
+    ramp = bytearray()
+    for x in range(width + height):
+        t = max(0, min(1, (x - height) / (width - height)))
+        t = t * t * (3 - 2 * t)
+        ramp.extend(round(a + (b - a) * t) for a, b in zip(start_rgb, end_rgb))
+    rows = [ramp[y*3:(y+width)*3] for y in range(height)]
+    image = tk.PhotoImage(master=owner, format="PPM",
+                          data=f"P6\n{width} {height}\n255\n".encode() + b"".join(rows))
+    def rect(x, y, w, h, color):
+        image.put(color, to=(x, y, x+w, y+h))
+
+    if write:
+        # A closed volume, a ribbon and the paper edge of the next volume.
+        rect(135, 21, 45, 44, ink)
+        rect(137, 23, 41, 40, p["surface"])
+        rect(130, 15, 45, 45, end)
+        rect(125, 10, 46, 45, ink)
+        rect(130, 10, 1, 45, end)
+        rect(154, 10, 7, 16, p["surface"])
+        for i in range(3):
+            rect(154+i, 26, 1, 3-i, p["surface"])
+            rect(160-i, 26, 1, 3-i, p["surface"])
+        rect(136, 34, 21, 2, base)
+        rect(136, 40, 13, 1, base)
+    else:
+        # Indented entries on a proof sheet echo the directory tree.
+        rect(141, 17, 39, 47, ink)
+        rect(143, 19, 35, 43, base)
+        rect(125, 9, 46, 49, ink)
+        rect(127, 11, 42, 45, p["surface"])
+        rect(133, 17, 27, 3, ink)
+        rect(134, 27, 1, 21, end)
+        for y, length in ((27, 18), (37, 12), (47, 16)):
+            rect(134, y, 6, 1, ink)
+            rect(144, y-1, length, 2, ink)
+    return image
+
+
+def _sheet_edges(owner, p):
+    """Render only the edges. A native Tk fill covers the large centre."""
+    from PIL import Image, ImageDraw, ImageFilter
+
+    side, scale = 48, 3
+    size = (side * scale, side * scale)
+    background = Image.new("RGB", size, p["background"])
+    mask = Image.new("L", size)
+    ImageDraw.Draw(mask).rounded_rectangle((3*scale, 4*scale, 45*scale-1, 46*scale-1),
+                                           radius=12*scale, fill=46)
+    background.paste("#17241f", (0, 0, *size), mask.filter(ImageFilter.GaussianBlur(1.6*scale)))
+    ImageDraw.Draw(background).rounded_rectangle((3*scale, 2*scale, 45*scale-1, 44*scale-1),
+                                                radius=12*scale, fill=p["surface"])
+    pixels = background.resize((side, side), Image.Resampling.LANCZOS)
+    def photo(image):
+        return tk.PhotoImage(master=owner, format="PPM",
+                             data=f"P6\n{image.width} {image.height}\n255\n".encode() + image.tobytes())
+
+    def cap(y0, y1):
+        # Widen the constant strip so Tk needs few blits even on a large monitor.
+        band = Image.new("RGB", (256, y1-y0))
+        band.paste(pixels.crop((0, y0, 17, y1)), (0, 0))
+        band.paste(pixels.crop((24, y0, 25, y1)).resize((222, y1-y0)), (17, 0))
+        band.paste(pixels.crop((side-17, y0, side, y1)), (239, 0))
+        return photo(band)
+
+    return {"top": cap(0, 16), "bottom": cap(29, side),
+            "left": photo(pixels.crop((0, 24, 4, 25)).resize((4, 192))),
+            "right": photo(pixels.crop((44, 24, side, 25)).resize((4, 192)))}
+
+
 def _control_elements(owner, theme_name, palette, settings):
     """Install visual elements once per theme. Widgets retain their Tk bindings."""
     p = palette
     images = {}
     elements = {}
+    rim = []
+    for side, image in _sheet_edges(owner, p).items():
+        name = "PdfSheet." + side
+        images[name] = image
+        horizontal = side in ("top", "bottom")
+        stretch = "ew" if horizontal else "ns"
+        elements[name] = {"element create": ("image", image, {
+            "border": (17, 0, 17, 0) if horizontal else 0, "sticky": stretch,
+            "height": image.height() if horizontal else 1, "width": 1 if horizontal else image.width()})}
+        rim.append((name, {"side": side, "sticky": stretch}))
+    settings["Sheet.TFrame"]["layout"] = [("null", {"sticky": "nswe", "children": rim})]
+    for role in ("Write", "Review"):
+        name = role + ".intakeArt"
+        images[name] = _intro_art(owner, p, role)
+        elements[name] = {"element create": ("image", images[name], {"sticky": "e"})}
+        settings[role + ".Art.TFrame"] = {"layout": [(name, {"sticky": "e"})]}
 
-    def face(fill, edge, width=1, radius=4):
-        key = (fill, edge, width, radius)
+    def face(fill, edge, width=1, radius=4, on="background"):
+        key = (fill, edge, width, radius, on)
         if key not in images:
-            images[key] = _rounded_face(owner, p[fill], p[edge], width, p["background"], radius=radius)
+            # ttk paints the widget's own square fill beneath an image. Bake
+            # the surrounding surface into the corner to avoid stray dark pixels.
+            images[key] = _rounded_face(owner, p[fill], p[edge], width, p[on], radius=radius, solid_corners=True)
         return images[key]
 
-    def add_face(name, fill, edge, hover, pressed, focus, *, hover_edge="accent", pressed_edge=None):
-        normal = face(fill, edge)
-        states = [("disabled", face("background", "border")),
-                  ("pressed", face(pressed, pressed_edge or focus)),
-                  ("focus", face(fill, focus, 2)),
-                  ("active", face(hover, hover_edge)),
-                  ("hover", face(hover, hover_edge))]
+    def add_face(name, fill, edge, hover, pressed, focus, *, hover_edge="accent", pressed_edge=None,
+                 radius=7, on="background"):
+        normal = face(fill, edge, radius=radius, on=on)
+        states = [("disabled", face("background", "border", radius=radius, on=on)),
+                  ("pressed", face(pressed, pressed_edge or focus, radius=radius, on=on)),
+                  ("focus", face(fill, focus, 2, radius, on)),
+                  ("active", face(hover, hover_edge, radius=radius, on=on)),
+                  ("hover", face(hover, hover_edge, radius=radius, on=on))]
         elements[name] = {"element create": ("image", normal, *states,
-                                              {"border": 5, "padding": 2, "width": 13, "height": 13, "sticky": "nsew"})}
+                                              {"border": radius + 1, "padding": 2, "width": 17, "height": 17, "sticky": "nsew"})}
 
     add_face("PdfButton.face", "surface", "border", "hover", "chapter", "accent")
-    add_face("PdfZoom.face", "surface", "surface", "hover", "chapter", "accent")
-    elements["PdfZoom.group"] = {"element create": ("image", face("surface", "border", radius=8),
+    add_face("PdfZoom.face", "surface", "surface", "hover", "chapter", "accent", on="surface")
+    elements["PdfZoom.group"] = {"element create": ("image", face("surface", "border", radius=8, on="masthead"),
                                                      {"border": 9, "padding": 2, "width": 19, "height": 19, "sticky": "nsew"})}
     settings["Zoom.TFrame"]["layout"] = [("PdfZoom.group", {"sticky": "nsew"})]
-    add_face("PdfQuiet.face", "background", "border", "hover", "chapter", "accent")
+    add_face("PdfQuiet.face", "background", "background", "hover", "chapter", "accent")
     add_face("PdfPrimary.face", "action", "action", "accent_active", "accent_active",
              "action_foreground", pressed_edge="accent_active")
-    add_face("PdfDocument.face", "masthead", "border", "hover", "chapter", "accent")
+    add_face("PdfDocument.face", "masthead", "masthead", "hover", "chapter", "accent")
+    add_face("PdfCommand.face", "masthead", "masthead", "hover", "selected_background", "accent",
+             on="masthead")
     add_face("PdfInput.field", "input_background", "edge", "input_background", "input_background", "accent")
+    add_face("PdfSheetInput.field", "input_background", "edge", "input_background", "input_background", "accent",
+             on="surface")
     add_face("PdfInvalid.field", "input_background", "error", "input_background", "input_background", "error",
              hover_edge="error")
 
-    elements["PdfToolbar.surface"] = {"element create": ("image", face("masthead", "border", radius=6),
-        {"border": 7, "padding": 0, "sticky": "nsew"})}
+    elements["PdfToolbar.surface"] = {"element create": ("image", face("masthead", "masthead", 0, 8),
+        {"border": 9, "padding": 0, "sticky": "nsew"})}
     settings["Toolbar.TFrame"]["layout"] = [("PdfToolbar.surface", {"sticky": "nsew"})]
 
     def chevron(color, opened=False):
@@ -371,7 +517,40 @@ def _control_elements(owner, theme_name, palette, settings):
     images.update(arrow=arrow, disabled_arrow=disabled_arrow, open_arrow=open_arrow)
     elements["PdfSelect.downarrow"] = {"element create": (
         "image", arrow, ("disabled", disabled_arrow), ("pressed", open_arrow), {"sticky": ""})}
+    right = tk.PhotoImage(master=owner, width=17, height=10)
+    for y in range(7):
+        x = 6 + min(y, 6-y)
+        right.put(p["foreground"], to=(x, y+1, x+2, y+2))
+    images["disclosure_closed"] = right
+    elements["PdfDisclosure.arrow"] = {"element create": (
+        "image", right, ("selected", arrow), {"sticky": ""})}
+    settings["Disclosure.TButton"] = {"layout": [("PdfQuiet.face", {"sticky": "nsew", "children": [
+        ("Button.padding", {"sticky": "nsew", "children": [
+            ("PdfDisclosure.arrow", {"side": "left"}), ("Button.label", {"side": "left"})]})]})]}
+    def pin_icon(color, filled):
+        icon = tk.PhotoImage(master=owner, width=15, height=17)
+        for x, y, w, h in ((4, 2, 7, 2), (5, 4, 1, 4), (9, 4, 1, 4),
+                           (4, 8, 7, 1), (3, 9, 9, 2), (7, 11, 1, 4)):
+            icon.put(color, to=(x, y, x+w, y+h))
+        if filled:
+            icon.put(color, to=(6, 4, 9, 8))
+        return icon
+    images["pin_off"] = pin_icon(p["masthead_text"], False)
+    images["pin_on"] = pin_icon(p["selected_foreground"], True)
+    elements["PdfCaption.pin"] = {"element create": (
+        "image", images["pin_off"], ("selected", images["pin_on"]), {"sticky": ""})}
+    elements["PdfCaption.face"] = {"element create": (
+        "image", face("masthead", "masthead", 0, on="masthead"),
+        ("pressed", face("hover", "accent", on="masthead")),
+        ("active", face("hover", "edge", on="masthead")),
+        ("selected", face("selected_background", "selected_background", on="masthead")),
+        {"border": 5, "sticky": "nsew"})}
+    settings["Caption.TButton"]["layout"] = [("PdfCaption.face", {"sticky": "nsew", "children": [
+        ("Button.padding", {"children": [("PdfCaption.pin", {"side": "left"}),
+                                          ("Button.label", {"side": "left"})]})]})]
     for name, element in (("TButton", "PdfButton.face"), ("Zoom.TButton", "PdfZoom.face"),
+                          ("Command.TMenubutton", "PdfCommand.face"),
+                          ("Sheet.TButton", "PdfZoom.face"),
                           ("Secondary.TButton", "PdfQuiet.face"),
                           ("Accent.TButton", "PdfPrimary.face"), ("Primary.TButton", "PdfPrimary.face"),
                           ("Document.TButton", "PdfDocument.face"), ("TMenubutton", "PdfButton.face"),
@@ -380,16 +559,18 @@ def _control_elements(owner, theme_name, palette, settings):
         prefix = "Menubutton" if menu else "Button"
         children = [("PdfSelect.downarrow", {"side": "right", "sticky": ""})] if menu else []
         children.append((prefix + ".label", {"sticky": "nsew", "expand": True}))
-        settings[name]["layout"] = [(element, {"sticky": "nsew", "children": [
+        settings.setdefault(name, {})["layout"] = [(element, {"sticky": "nsew", "children": [
             (prefix + ".padding", {"sticky": "nsew", "children": children})]})]
 
     for name, prefix, element in (("TEntry", "Entry", "PdfInput.field"),
+                                  ("Sheet.TEntry", "Entry", "PdfSheetInput.field"),
+                                  ("Sheet.TCombobox", "Combobox", "PdfSheetInput.field"),
                                   ("Invalid.TEntry", "Entry", "PdfInvalid.field"),
                                   ("TCombobox", "Combobox", "PdfInput.field")):
-        children = [("PdfSelect.downarrow", {"side": "right", "sticky": "ns"})] if name == "TCombobox" else []
+        children = [("PdfSelect.downarrow", {"side": "right", "sticky": "ns"})] if prefix == "Combobox" else []
         children.append((prefix + ".padding", {"sticky": "nsew", "children": [
             (prefix + ".textarea", {"sticky": "nsew"})]}))
-        settings[name]["layout"] = [(element, {"sticky": "nsew", "children": children})]
+        settings.setdefault(name, {})["layout"] = [(element, {"sticky": "nsew", "children": children})]
 
     def strip(name, color, height, width=192):
         image = tk.PhotoImage(master=owner, width=width, height=height)
@@ -420,6 +601,43 @@ def _control_elements(owner, theme_name, palette, settings):
     elements["PdfWorkspace.line"] = {"element create": (
         "image", strip("segment_idle", None, 2, 28), ("selected", strip("segment_mark", p["accent"], 2, 28)),
         {"sticky": ""})}
+    elements["PdfSettings.rail"] = {"element create": (
+        "image", strip("section_idle", None, 14, 3), ("selected", strip("section_mark", p["accent"], 14, 3)),
+        {"sticky": ""})}
+    elements["PdfSettings.section"] = {"element create": (
+        "image", face("background", "background", 0, 7),
+        ("focus", face("selected_background", "accent", 2, 7)),
+        ("selected", face("selected_background", "selected_background", 0, 7)),
+        ("active", face("hover", "hover", 0, 7)), {"border": 8, "sticky": "nsew"})}
+    settings["SettingsPanel.TNotebook.Tab"]["layout"] = [("PdfSettings.section", {"sticky": "nsew", "children": [
+        ("PdfSettings.rail", {"side": "left", "sticky": ""}),
+        ("Notebook.padding", {"sticky": "nsew", "children": [("Notebook.label", {"sticky": "w"})]})]})]
+    # Three static silhouettes share the native button's hover/focus/press
+    # states. Theme changes select cached images and never rerasterise on hover.
+    symbols = {
+        "Write": ((2, 2, 4, 15), (4, 2, 14, 4), (12, 4, 14, 15), (4, 13, 12, 15),
+                  (7, 3, 10, 8), (7, 8, 8, 9), (9, 8, 10, 9)),
+        "Review": ((2, 2, 8, 5), (3, 5, 5, 14), (5, 7, 9, 8), (5, 12, 9, 13),
+                   (9, 6, 15, 9), (9, 11, 15, 14)),
+        "Settings": ((1, 4, 16, 5), (5, 2, 8, 7), (1, 11, 16, 12), (10, 9, 13, 14)),
+    }
+    for role, tint, ink in (("Write", "document_bar", "write_ink"), ("Review", "review_bar", "review_ink"),
+                            ("Settings", "selected_background", "selected_foreground")):
+        name = role + ".Navigation"
+        icon = images[name] = tk.PhotoImage(master=owner, width=21, height=17)
+        for rect in symbols[role]:
+            icon.put(p[ink], to=rect)
+        elements[name + ".icon"] = {"element create": ("image", icon, {"sticky": "w"})}
+        elements[name + ".face"] = {"element create": (
+            "image", face("masthead", "masthead", 0, 7, "masthead"),
+            ("focus", "selected", face(tint, "accent", 2, 7, "masthead")),
+            ("focus", face("masthead", "accent", 2, 7, "masthead")),
+            ("pressed", face(tint, ink, 1, 7, "masthead")), ("selected", face(tint, tint, 0, 7, "masthead")),
+            ("active", face("hover", "hover", 0, 7, "masthead")), {"border": 8, "sticky": "nsew"})}
+        settings[name + ".TButton"]["layout"] = [(name + ".face", {"sticky": "nsew", "children": [
+                ("PdfWorkspace.line", {"side": "bottom", "sticky": ""}),
+                ("Button.padding", {"sticky": "nsew", "children": [
+                    (name + ".icon", {"side": "left"}), ("Button.label", {"sticky": "w"})]})]})]
     for name, tab, marker, sticky in (("TNotebook.Tab", "PdfTab.tab", "PdfTab.line", "ew"),
                                        ("Workspace.TNotebook.Tab", "PdfWorkspace.tab", "PdfWorkspace.line", "")):
         settings[name]["layout"] = [(tab, {"sticky": "nsew", "children": [
@@ -600,7 +818,12 @@ def refresh_theme_widgets(widget):
                               inactiveselectbackground=palette["selected_background"],
                               highlightbackground=palette["border"], highlightcolor=palette["accent"])
         elif isinstance(current, tk.Menu):
-            current.configure(**menu_colors(current, palette))
+            # Windows uses the same system color names in all three themes.
+            # Reconfiguring every native cascade rebuilds menus during repaint.
+            if not getattr(current, "_pdf_system_menu_colors", False):
+                colors = menu_colors(current, palette)
+                current.configure(**colors)
+                current._pdf_system_menu_colors = colors["background"] == "SystemMenu"
         elif isinstance(current, ttk.Treeview):
             current.tag_configure("pending", foreground=palette["pending"])
             current.tag_configure("file_error", foreground=palette["error"])
@@ -614,10 +837,11 @@ def refresh_theme_widgets(widget):
         elif isinstance(current, ttk.Label):
             # Migrate only the existing neutral hint colors; preserve semantic
             # labels and any other explicitly chosen business colors/styles.
-            if current.cget("style") in ("", "TLabel", "Muted.TLabel") and (
-                    current.cget("style") == "Muted.TLabel" or
-                    str(current.cget("foreground")).lower() in ("#53616d", "#767676", "#b8c2cf")):
-                current.configure(style="Muted.TLabel", foreground="")
+            label_style = str(current.cget("style"))
+            if label_style in ("", "TLabel", "Muted.TLabel"):
+                color = str(current.cget("foreground")).lower()
+                if color and (label_style == "Muted.TLabel" or color in ("#53616d", "#767676", "#b8c2cf")):
+                    current.configure(style="Muted.TLabel", foreground="")
         pending.extend(current.winfo_children())
     return dict(palette)
 
@@ -653,7 +877,7 @@ class DetailTransition:
         if frame:
             frame(1.0)
 
-    def play(self, frame):
+    def play(self, frame, *, duration=.11):
         self.finish()
         if not self.widget.winfo_ismapped() or not _motion_allowed(self.widget):
             frame(1.0)
@@ -662,7 +886,7 @@ class DetailTransition:
         started = monotonic()
 
         def advance():
-            t = min(1.0, (monotonic() - started) / .11)
+            t = min(1.0, (monotonic() - started) / duration)
             frame(1 - (1 - t) ** 2)
             if t < 1:
                 self.timer = self.widget.after(20, advance)
@@ -739,12 +963,28 @@ class ReviewProgressbar(ttk.Progressbar):
         advance()
 
 
-def workspace_header(parent, title):
-    header = ttk.Frame(parent, padding=(14, 6), style="Masthead.TFrame")
+def intake_card(parent, role, title, width):
+    edge = ttk.Frame(parent, padding=(15, 13, 15, 16), style="Sheet.TFrame")
+    edge.place(relx=.5, rely=.42, anchor="center", relwidth=width)
+    band = ttk.Frame(edge, style=role + ".DocumentBar.TFrame")
+    band.pack(fill="x")
+    art = ttk.Frame(band, width=216, height=74, style=role + ".Art.TFrame", takefocus=False)
+    art.pack(side="right")
+    heading = ttk.Label(band, text=title, style=role + ".DocumentTitle.TLabel")
+    heading.pack(side="left", padx=18, pady=10)
+    body = ttk.Frame(edge, padding=(18, 12, 18, 16), style="Paper.TFrame")
+    body.pack(fill="x")
+    return body, heading
+
+
+def workspace_header(parent, title, role):
+    header = ttk.Frame(parent, padding=(16, 7), style=role + ".DocumentBar.TFrame")
     header.pack(fill="x")
-    ttk.Separator(parent, orient="horizontal").pack(fill="x")
+    rule = ttk.Frame(parent, height=2)
+    rule.pack(fill="x")
+    ttk.Frame(rule, style=role + ".Rule.TFrame").place(x=16, width=36, relheight=1)
     header.columnconfigure(1, weight=1)
-    ttk.Label(header, text=title, style="Masthead.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 18))
+    ttk.Label(header, text=title, style=role + ".DocumentTitle.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 16))
     return header
 
 

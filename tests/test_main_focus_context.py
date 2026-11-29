@@ -29,6 +29,7 @@ class MainFocusContextTests(unittest.TestCase):
 
     def test_focus_roundtrip_preserves_loaded_preview_selection_and_window(self):
         self.render()
+        self.main.intake_button.invoke()
         self.root.update()
         main = self.main
         selection = main.file_tree.selection()
@@ -43,7 +44,8 @@ class MainFocusContextTests(unittest.TestCase):
             self.assertEqual(main.focus_mode.get(), expected)
             self.assertEqual(bool(main.source_tabs.winfo_manager()), not expected)
             self.assertFalse(hasattr(main, 'focus_button'))
-            self.assertEqual(str(self.root.cget('menu')), str(main.menu_bar))
+            self.assertTrue(all(b.winfo_ismapped() for b in main.command_buttons))
+            self.assertEqual(str(main.command_buttons[1].cget("menu")), str(main.view_menu))
             self.assertEqual(main.view_menu.entrycget('专注模式', 'state'), 'normal')
             self.assertTrue(main.preview_button.winfo_ismapped())
             self.assertTrue(main.write_button.winfo_ismapped())
@@ -176,6 +178,7 @@ class MainFocusContextTests(unittest.TestCase):
         self.main._set_busy(False)
 
     def test_minimum_three_theme_focus_layout_keeps_primary_controls_visible(self):
+        self.load()
         self.root.geometry('1000x760+10000+10000')
         self.pump(lambda: self.main.workspace_tabs.winfo_height() == self.root.winfo_height())
         for theme in ('light', 'dark', 'eye_care'):

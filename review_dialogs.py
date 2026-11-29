@@ -112,6 +112,20 @@ def _page(value):
     return "未知" if value is None else str(value)
 
 
+def show_vision_request(parent, page, png, base, model, on_send):
+    window = ReviewWindow(parent, "AI 复核选区", f"本次仅发送第 {page} 页下方裁图。服务商可能计费，返回内容供逐条比较。")
+    ttk.Label(window.body, text=f"服务地址　{base}\n视觉模型　{model}",
+              wraplength=600, justify="left").pack(fill="x", pady=(0, 8))
+    picture = tk.PhotoImage(master=window, data=png)
+    factor = max(1, (picture.width()+689)//690, (picture.height()+249)//250)
+    window.thumbnail = picture.subsample(factor)
+    ttk.Label(window.body, image=window.thumbnail, anchor="center").pack(fill="both", expand=True)
+    window.status.set("请核对选区包含完整标题和页码。若需要调整，关闭预览后可重新框选。")
+    ttk.Button(window.footer, text="发送这张裁图", style="Accent.TButton",
+               command=lambda: window.commit(on_send)).pack(side="right", padx=8)
+    return window.show()
+
+
 def show_issues(parent, draft, on_locate, *, numbering_style=None):
     window = ReviewWindow(parent, "目录问题清单", "保存阻塞项需要处理；疑似漏节、重复或页码倒退仅供人工复核，不会自动修改目录。")
     window.issues = diagnose_draft(draft, numbering_style=numbering_style)

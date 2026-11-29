@@ -527,6 +527,7 @@ class EditorWorkflowTests(unittest.TestCase):
     def test_edit_entry_enter_commits_text_without_confirming_or_advancing(self):
         self.load()
         self.choose(1)
+        self.editor._fields_toggle.invoke()
         title_entry = next(widget for widget in self.editor._controls
                            if isinstance(widget, toc_editor.ttk.Entry)
                            and str(widget.cget("textvariable")) == str(self.editor.title))

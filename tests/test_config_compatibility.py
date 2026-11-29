@@ -53,6 +53,17 @@ class ConfigCompatibilityTests(unittest.TestCase):
         self.assertNotIn("future_preference", actual)
         self.assertNotIn("schema", actual)
 
+    def test_repeated_save_avoids_replace_but_changed_values_reach_disk(self):
+        config.save_config({"theme": "dark", "future_preference": False}, self.path)
+        with patch.object(config.os, "replace", wraps=os.replace) as replaced:
+            config.save_config({"theme": "dark"}, self.path)
+            replaced.assert_not_called()
+            config.save_config({"future_preference": 0}, self.path)
+            replaced.assert_called_once()
+        document = json.loads(self.path.read_bytes())
+        self.assertIs(type(document["future_preference"]), int)
+        self.assertEqual(document["theme"], "dark")
+
     def test_minimal_fixture_fills_defaults_and_legacy_editor_topmost(self):
         self.fixture("schema_1_minimal.json")
         actual = config.read_config(self.path)

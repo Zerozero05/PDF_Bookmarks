@@ -185,8 +185,9 @@ def diagnose_draft(draft, *, numbering_style=None):
         key = (parents[index], number[:-1])
         previous = sequence.get(key)
         if previous is not None and number[-1] > previous[1] + 1:
+            earlier = ".".join(map(str, (*number[:-1], previous[1])))
             issues.append(ReviewIssue(index, "warning", "hierarchy", "number_gap",
-                f"编号从第 {previous[0] + 1} 项跳到当前项，可能漏节；不会自动补造条目。"))
+                f"节号从 {earlier} 跳到 {match[1]}，疑似漏节。请对照第 {previous[0] + 1} 项与当前行之间的原文。"))
         sequence[key] = (index, number[-1])
     return issues
 
@@ -361,6 +362,15 @@ def contextualize_candidates(draft, candidates, *, source_page, source_rect=None
     for ci, (entry, raw) in enumerate(zip(result.entries, result.source_titles)):
         if ci in matches:
             entry.level = draft.entries[matches[ci]].level
+            if candidates.method == "AI 选区复核" and raw_levels[ci] != entry.level:
+                number = _SECTION_NUMBER.match(raw)
+                chapter = chapter_at(matches[ci])
+                parts = re.split(r"\s*[.．]\s*", number[1]) if number else []
+                if (chapter and len(parts) >= 2 and int(parts[0]) == chapter[1]
+                        and raw_levels[ci] == chapter[0] + len(parts) - 1):
+                    entry.level = raw_levels[ci]
+                else:
+                    entry.note += f" 模型建议 {raw_levels[ci]} 级，当前上下文为 {entry.level} 级，请手工核对。"
             continue
         if options[ci]:
             uncertain(entry, "来源行不能唯一匹配。")

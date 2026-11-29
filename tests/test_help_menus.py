@@ -53,15 +53,78 @@ class HelpMenuTests(unittest.TestCase):
         self.assertTrue(dialog.window.winfo_exists())
         self.assertEqual(self.main.workspace_tabs.select(), str(self.main.main_page))
 
+    def test_settings_open_before_a_pdf_and_cancel_without_saving(self):
+        tabs = self.main.workspace_tabs
+        original_tabs = tabs.tabs()
+        self.main._show_recognition_settings()
+        page = self.main.recognition_settings.page
+        self.assertEqual(tabs.select(), str(page))
+        self.assertEqual(tabs.tabs()[:2], original_tabs)
+        page.base.set("https://example.invalid/v1")
+        page.model.set("vision")
+        page.key.set("temporary-example")
+        page.remember.set(True)
+        page.base.set("https://different.invalid/v1")
+        self.assertEqual((page.key.get(), page.remember.get()), ("", False))
+        page.on_finish(False)
+        self.assertEqual(tabs.tabs(), original_tabs)
+        self.assertEqual(tabs.select(), str(self.main.main_page))
+        self.assertEqual(self.main.recognition_profile.credentials(), ("", "", ""))
+
+    def test_shared_settings_entry_keeps_unfinished_form_across_navigation(self):
+        write, review, settings = self.main.nav_buttons
+        review.invoke()
+        self.root.update()
+        settings.invoke()
+        page = self.main.recognition_settings.page
+        page.tabs.select(page.pages["rules"])
+        page.layout.set("双栏")
+        self.root.update()
+        settings.invoke()
+        self.assertEqual(page.tabs.select(), str(page.pages["rules"]))
+        write.invoke()
+        self.root.update()
+        settings.invoke()
+        self.root.update()
+        self.assertTrue(settings.instate(["selected"]))
+        self.assertIs(self.main.recognition_settings.page, page)
+        self.assertEqual((page.layout.get(), page.tabs.select()), ("双栏", str(page.pages["rules"])))
+        page.on_finish(False)
+        self.root.update()
+        self.assertTrue(write.instate(["selected"]))
+        self.assertEqual(self.main.recognition_profile.layout, "auto")
+
+    def test_default_rules_do_not_change_current_book_selection_or_page(self):
+        editor = self.open_editor()
+        self.assertTrue(editor._handle_drop_paths(self.inputs[:2]))
+        self.pump(lambda: editor.draft is not None and not editor.busy)
+        editor._refresh(0, record=False)
+        self.root.update()
+        before = (editor.draft, editor.tree.selection(), editor.preview_page.get(),
+                  editor.column_mode.get(), editor.section_style.get())
+        self.main.nav_buttons[2].invoke()
+        page = self.main.recognition_settings.page
+        page.layout.set("双栏")
+        page.numbering.set("保留识别编号")
+        page.save_button.invoke()
+        self.root.update()
+        self.assertEqual(self.main.workspace_tabs.select(), str(self.main.editor_page))
+        self.assertIs(editor.draft, before[0])
+        self.assertEqual((editor.tree.selection(), editor.preview_page.get(), editor.column_mode.get(),
+                          editor.section_style.get()), before[1:])
+        self.assertTrue(editor._handle_drop_paths(self.inputs[2:4]))
+        self.pump(lambda: editor.draft is not None and not editor.busy)
+        self.assertEqual((editor.column_mode.get(), editor.section_style.get()), ("双栏", "保留识别编号"))
+
     @staticmethod
     def menu_labels(menu):
         return [menu.entrycget(index, "label") for index in range(menu.index("end") + 1)
                 if menu.type(index) != "separator"]
 
     def test_top_menus_have_only_approved_entries_and_show_active_page_actions(self):
-        self.assertEqual(self.menu_labels(self.main.menu_bar), ["编辑", "视图", "帮助"])
-        self.assertEqual(self.menu_labels(self.main.view_menu), ["外观", "专注模式", "恢复本页默认布局"])
-        self.assertEqual(self.menu_labels(self.main.help_menu), ["操作说明与快捷键…", "版本与更新…"])
+        self.assertEqual([b.cget("text") for b in self.main.command_buttons], ["编辑", "视图", "帮助"])
+        self.assertEqual(self.menu_labels(self.main.view_menu), ["外观", "界面字号", "窗口置顶", "专注模式", "恢复本页默认布局"])
+        self.assertEqual(self.menu_labels(self.main.help_menu), ["操作说明与快捷键…", "自定义快捷键…", "版本与更新…"])
         self.assertFalse(hasattr(self.main, "file_menu"))
         self.assertFalse(hasattr(self.main, "review_menu"))
         self.main._update_edit_menu()
@@ -81,6 +144,36 @@ class HelpMenuTests(unittest.TestCase):
                          ["选中全部", "清除选中", "移除所选（保留文件）"])
         self.assertFalse(editor.closed)
 
+    def test_keyboard_command_bar_remembers_entry_and_does_not_treat_text_as_files(self):
+        entry = next(w for w in self.main.inputs if isinstance(w, ttk.Entry))
+        self.focus(entry)
+        entry.insert(0, "示例文件")
+        entry.event_generate("<F10>")
+        self.root.update()
+        self.assertIs(self.root.focus_get(), self.main.command_buttons[0])
+        self.main._update_edit_menu()
+        self.assertEqual(self.menu_labels(self.main.edit_menu), ["剪切", "复制", "粘贴", "全选文字"])
+        self.main.edit_menu.invoke("全选文字")
+        self.assertTrue(entry.selection_present())
+        self.root.update()
+        self.assertIs(self.root.focus_get(), entry)
+        entry.event_generate("<F10>")
+        self.root.update()
+        self.main.command_buttons[0].event_generate("<Escape>")
+        self.root.update()
+        self.assertIs(self.root.focus_get(), entry)
+
+    def test_pin_and_keyboard_settings_have_one_state_across_entry_points(self):
+        before = self.main.topmost.get()
+        self.main.view_menu.invoke("窗口置顶")
+        self.assertEqual(self.main.titlebar_pin.button.instate(["selected"]), not before)
+        self.main.titlebar_pin.button.invoke()
+        self.assertEqual(self.main.topmost.get(), before)
+        self.main.help_menu.invoke("自定义快捷键…")
+        dialog = self.root._pdf_help_dialog
+        self.assertEqual(dialog.tabs.index("current"), 1)
+        dialog.close()
+
     def test_context_menu_states_keep_existing_controls_and_busy_guards(self):
         ids = self.load()
         self.focus(self.main.file_tree)
@@ -99,6 +192,7 @@ class HelpMenuTests(unittest.TestCase):
         editor.tree.event_generate("<Control-l>")
         self.root.update()
         self.assertEqual(str(self.root.focus_get().cget("textvariable")), str(editor.preview_page))
+        self.focus(editor.tree)
         editor._set_busy(True)
         self.main._update_edit_menu()
         self.main._update_view_menu()

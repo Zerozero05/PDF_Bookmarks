@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+import gc
 from pathlib import Path
 import tempfile
 import threading
@@ -54,6 +55,8 @@ class EditorRegionUITests(unittest.TestCase):
         self.root.update()
         self.root.destroy()
         self.dialogs.stop()
+        self.editor = self.root = self.dialogs = None
+        gc.collect()
         self.assertEqual(self.errors, [])
         self.assertEqual(self.callback_errors, [])
         self.assertEqual(self.pdf.read_bytes(), self.original)

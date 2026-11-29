@@ -102,13 +102,17 @@ class DirectoryWorkbenchTests(unittest.TestCase):
         self.assertNotIn("编辑目录 JSON…", texts)
         self.assertNotIn("PDF_Bookmarks", texts)
         self.assertFalse(hasattr(self.main, "directory_button"))
+        self.assertEqual([button.cget("text") for button in self.main.nav_buttons],
+                         ["书签写入", "目录校对", "识别设置"])
+        self.assertTrue(all(button.winfo_ismapped() for button in self.main.nav_buttons))
         self.assertEqual([self.main.workspace_tabs.tab(tab, "text")
                           for tab in self.main.workspace_tabs.tabs()],
                          ["主界面 · 预览与写入", "目录工作台 · 生成与编辑"])
         self.assertIsNone(self.main.editor)
-        self.main.workspace_tabs.select(self.main.editor_page)
+        self.main.nav_buttons[1].invoke()
         self.root.update()
         self.assertIsNotNone(self.main.editor)
+        self.assertTrue(self.main.nav_buttons[1].instate(["selected"]))
         self.assertTrue(self.main.editor.window.winfo_ismapped())
 
     def test_empty_main_entry_opens_workbench_without_file_dialog(self):
@@ -291,6 +295,15 @@ class DirectoryWorkbenchTests(unittest.TestCase):
 
     def test_both_source_tabs_and_primary_actions_fit_default_and_minimum_sizes(self):
         editor = self.open(pdf_path=self.pdf)
+        self.root.update()
+        self.assertTrue(editor._welcome.winfo_ismapped())
+        self.assertFalse(editor.body.winfo_ismapped())
+        self.assertFalse(editor._footer.winfo_ismapped())
+        editor._handle_drop_paths((self.pdf, self.toc))
+        self.spin(lambda: editor.draft is not None and not editor.busy)
+        editor._fields_toggle.invoke()
+        if not editor._source_expanded:
+            editor.source_toggle.invoke()
         for width, height in ((1240, 900), (1000, 720)):
             for index in (0, 1):
                 with self.subTest(size=(width, height), source_tab=index):

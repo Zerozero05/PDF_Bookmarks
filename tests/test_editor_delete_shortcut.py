@@ -201,6 +201,7 @@ class DeleteShortcutTests(unittest.TestCase):
 
     def test_delete_in_title_search_and_page_entry_only_removes_text(self):
         self.choose(1)
+        self.editor._fields_toggle.invoke()
         for variable in (self.editor.title, self.editor.search_text, self.editor.preview_page):
             widget = next(control for control in self.editor._controls
                 if isinstance(control, toc_editor.ttk.Entry) and str(control.cget("textvariable")) == str(variable))
@@ -301,6 +302,8 @@ class DeleteShortcutTests(unittest.TestCase):
         self.editor.view_mode.set("目录树")
         self.editor._view_changed()
         self.choose(0)
+        self.editor._fields_toggle.invoke()
+        self.root.update()
         entry = next(control for control in self.editor._controls
             if isinstance(control, toc_editor.ttk.Entry) and str(control.cget("textvariable")) == str(self.editor.title))
         entry.focus_force()

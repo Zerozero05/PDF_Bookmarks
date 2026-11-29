@@ -20,7 +20,14 @@ class EditorAuxScrollTests(unittest.TestCase):
         self.root.maxsize(2200, 1600)
         self.root.geometry("1000x760+20000+20000")
         self.root.deiconify()
-        self.main._open_editor()
+        from test_gui import make_toc
+        toc = self.folder / "布局样本.json"
+        make_toc(toc)
+        self.main.toc.set(str(toc))
+        self.main._preview()
+        self.spin(lambda: not self.main.busy and self.main.plans)
+        self.main.queue_toggle.invoke()
+        self.main._open_editor(generate=True)
         self.editor = self.main.editor
         self.editor.auto_save.set(False)
         self.editor.draft = Draft(self.pdf, 4, [
@@ -30,6 +37,7 @@ class EditorAuxScrollTests(unittest.TestCase):
         ], [1], {"offset": 0}, "合成目录", [])
         self.editor._load_mapping()
         self.editor._refresh(selected=1)
+        self.editor._fields_toggle.invoke()
         self.spin(lambda: not self.editor.busy and self.editor._photo is not None)
         self.settle()
 
@@ -264,7 +272,15 @@ class EditorAuxScrollTests(unittest.TestCase):
                 self.root.update_idletasks()
                 self.assert_edit_widget_visible(widget)
         self.assertIn(target, visited)
-        self.assertTrue(any(widget.winfo_class() == "TMenubutton" for widget in visited))
+        # Directory actions now precede the title field in the inspector.
+        path = str(self.editor._title_entry)
+        while True:
+            path = str(self.root.tk.call("tk_focusPrev", path))
+            widget = self.root.nametowidget(path)
+            if widget in visited or widget is self.editor._title_entry:
+                break
+            visited.append(widget)
+        self.assertIn(self.editor.entry_menu.master, visited)
         self.assertEqual(asdict(self.editor.draft), before)
 
     def test_large_window_restores_all_aux_content_without_scroll(self):

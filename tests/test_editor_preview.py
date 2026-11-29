@@ -47,6 +47,7 @@ class EditorPreviewTests(unittest.TestCase):
         self.root.destroy()
         self.error_patch.stop()
         # Mock call histories may retain destroyed Tk widgets in reference cycles.
+        self.editor = self.root = self.error_patch = None
         gc.collect()
         self.assertEqual(self.callback_errors, [])
         self.assertEqual(hashlib.sha256(self.pdf.read_bytes()).hexdigest(), self.original)
@@ -248,6 +249,8 @@ class EditorPreviewTests(unittest.TestCase):
                 self.editor.preview_page.set("1")
                 self.editor.show_page()
                 self.assertTrue(entered.wait(2))
+                self.root.update_idletasks()
+                self.assertTrue(self.editor.canvas.winfo_ismapped())
                 self.wheel(120, control=True)
                 release_old.set()
                 self.spin(zoom_entered.is_set)

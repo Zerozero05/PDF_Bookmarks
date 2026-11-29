@@ -305,6 +305,7 @@ class WorkspaceTabTests(unittest.TestCase):
         self.root.geometry("1000x760+80+60")
         self.root.deiconify()
         editor = self.editor()
+        self.load_sample(editor)
         for mode in ("light", "dark", "eye_care"):
             self.main.theme.set(mode)
             self.main._set_theme()
@@ -416,6 +417,8 @@ class WorkspaceTabTests(unittest.TestCase):
                 patch.object(toc_editor.TocEditor, "redo") as redo, \
                 patch.object(toc_editor.TocEditor, "save_draft") as save:
             editor = self.editor()
+            self.load_sample(editor)
+            editor._fields_toggle.invoke()
             self.root.deiconify()
             self.root.geometry("1240x930+32000+32000")
             self.root.update()

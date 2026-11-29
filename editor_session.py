@@ -291,6 +291,7 @@ class UndoHistory:
             raise ValueError("历史记录上限须为正整数。")
         self.limit = limit
         self._states = []
+        self._review_views = []
         self._cursor = -1
         self._current_json = None
 
@@ -305,15 +306,24 @@ class UndoHistory:
     def reset(self, state):
         text = _json_text(state, sort_keys=True)
         self._states = [self._pack(text)]
+        self._review_views = [None]
         self._cursor = 0
         self._current_json = text
 
-    def record(self, state):
+    @property
+    def review_view(self):
+        return self._review_views[self._cursor] if self._cursor >= 0 else None
+
+    def record(self, state, *, view_before=None):
         # Keep one comparison string for the current cursor, not 80 duplicate
         # serialized histories. Unchanged operations require no extra copy.
         text = _json_text(state, sort_keys=True)
         if self._cursor >= 0 and text == self._current_json:
             return False
+        views = self._review_views[:self._cursor + 1]
+        if views:
+            views[-1] = view_before
+        self._review_views = (views + [None])[-self.limit:]
         self._states = self._states[:self._cursor + 1] + [self._pack(text)]
         self._states = self._states[-self.limit:]
         self._cursor = len(self._states) - 1

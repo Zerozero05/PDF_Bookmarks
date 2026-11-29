@@ -193,6 +193,8 @@ class MainShortcutsPreviewTests(unittest.TestCase):
 
     def test_cancelled_folder_picker_preserves_ready_plans_and_removed_files(self):
         ids = self.load(batch=True)
+        self.main.intake_button.invoke()
+        self.root.update()
         self.main.file_tree.selection_set(ids[1])
         self.main._remove_selected_files()
         self.assertEqual(len(self.main.plans), 2)
@@ -246,6 +248,7 @@ class MainShortcutsPreviewTests(unittest.TestCase):
 
     def test_edit_menu_is_local_to_focused_list_and_keeps_entry_shortcuts(self):
         ids = self.load()
+        self.main.intake_button.invoke()
         self.main.source_tabs.select(0)
         self.root.update()
         entry = next(widget for widget in self.main.inputs if isinstance(widget, ttk.Entry))

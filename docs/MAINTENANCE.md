@@ -2,7 +2,7 @@
 
 正式源码以 [Zerozero05/PDF_Bookmarks](https://github.com/Zerozero05/PDF_Bookmarks) 为准，程序从 [Releases](https://github.com/Zerozero05/PDF_Bookmarks/releases) 下载。当前版本见 [VERSION](../VERSION)，功能与最短使用流程见 [README](../README.md)，修改边界见 [AGENTS](../AGENTS.md)。
 
-v1.14.0 沿用七项发行附件、版本号标题、同一标签构建和升级回滚验收。正式版本及附件以 [GitHub Releases](https://github.com/Zerozero05/PDF_Bookmarks/releases) 为准。
+稳定版沿用七项发行附件、版本号标题、同一标签构建和升级回滚验收。正式版本及附件以 [GitHub Releases](https://github.com/Zerozero05/PDF_Bookmarks/releases) 为准。
 
 ## 更新日志与文档维护
 

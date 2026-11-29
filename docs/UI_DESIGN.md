@@ -1,6 +1,33 @@
 # 界面设计与兼容约定
 
-更新于 2026-11-28。本页记录本地试用的配色和交互、v1.13.0 的界面与连续校对改版，以及 v1.12.0 的校对辅助。验证范围见[验证记录](../VALIDATION.md)。
+2.0 将三个命令菜单与工作页导航排在一行，中间以短分隔线区分。菜单沿用系统弹出列表与禁用状态。折叠控件在标签左侧用向右、向下的箭头标记状态，打开菜单的箭头位于右侧。标题栏图钉带动作文字，最小化、最大化及关闭由 Windows 绘制。菜单分组与状态参考 [Fluent 2 菜单](https://fluent2.microsoft.design/components/web/react/core/menu/usage)，展开方向参考 [Apple 折叠控件](https://developer.apple.com/design/human-interface-guidelines/disclosure-controls)，系统窗口操作参考 [Windows 标题栏](https://learn.microsoft.com/en-us/windows/apps/develop/title-bar)。
+
+更新于 2026-11-29。本页记录 2.0 的配色和交互、v1.13.0 的界面与连续校对改版，以及 v1.12.0 的校对辅助。验证范围见[验证记录](../VALIDATION.md)。
+
+## 2.0 工作区与校对流程
+
+### 已确认的设置与工作区分工（2026-11-28）
+
+主窗口保留写入和目录校对两个工作标签。需要配置时按需打开设置页，完成后回到原工作位置。可以先配服务，再打开第一本书。服务地址、视觉模型、新书默认栏数及编号属于长期设置。本书可临时覆盖规则，旧草稿、手改标题和当前选择分别保留。API Key 默认仅在本次程序会话使用，主动勾选后由 Windows 凭据管理器保存，并提供忘记入口。
+
+工作台按任务显示工具。空工作台突出打开文件与配置入口，载入目录后才展开条目编辑。选择 AI 复核后先明确裁图与目的服务，由用户决定发送；模型候选继续逐项采纳。两种布局已做示意比较，采用主窗口内按需设置页。
+
+Apple 对通用设置与任务选项的区分，以及 VS Code 的用户级与工作区级设置，为“新书默认值／本书覆盖”提供了依据。PowerToys 的设置分组、小红书设计师的轻量组件案例用于组织字段；抖音参考作者公开介绍，B 站参考课程章节。未逐帧核验视频。[Apple 设置指南](https://developer.apple.com/design/human-interface-guidelines/settings) · [VS Code 设置](https://code.visualstudio.com/docs/configure/settings) · [Microsoft 的 PowerToys 文档](https://github.com/MicrosoftDocs/windows-dev-docs/blob/docs/hub/powertoys/general.md) · [小红书设计师案例](https://www.ruoxiwang.net/ui-kit-xiaohongshu-chinese) · [抖音浮层设计介绍](https://www.douyin.com/video/7699199951179418907) · [B 站工具台与表单课程](https://www.bilibili.com/video/BV1U44y1x7ra/)
+
+写入页按“文件队列 → 书签与目标页 → 写入清单”组织。批量写入前可逐本查明添加、替换和跳过的原因。校对页将“筛查疑点”和“原文对照”放到目录旁，框选和重新识别集中在预览工具中。目录栏数与标题编号继续常显，双页共用专注状态。
+
+日间以雾蓝和杏色区分写入、校对，夜间以靛蓝和暗玫瑰色区分，护眼模式使用鼠尾草绿与麦色。入口卡片中，书册和缩进目录图形分别对应两项任务。书名、标题、表格和原页采用实色底；目录选中行有独立底色，章节沿用粗体。主题首次使用时各生成两张 216×74 的不透明静态图，后续切页和调整窗口宽度复用同一图像。工作页标题下方用静态细线，原有标签切换及校对反馈保留。
+
+用任务角色决定配色，标题文字置于纯色区域以保证阅读；同一组输入、提示和主动作使用一套随内容排布的入口组件。实屏以两页并排复核。参考 [Apple 颜色指南](https://developer.apple.com/design/human-interface-guidelines/color)、[小红书 B 端 UI Kit 作者案例](https://www.ruoxiwang.net/ui-kit-xiaohongshu-chinese) 与 [Taste Skill](https://github.com/Leonxlnx/taste-skill) 的视觉审阅方法。图形和渐变由项目自行绘制。
+
+候选面板紧邻原图，宽窗并排展示条目与字符差异，窄窗分两行展示，也可收起面板继续读原页。标题改变的字符、调整前后的层级和页码均可直接读出。多选仅决定本次采纳范围。未读出、受保护与匹配不唯一的条目分别显示处理依据。
+
+**参考与取舍（2026-11-28）**
+
+- 参考 Apple 与 Microsoft 的动效指南，让切页反馈短暂、可中断。对持续阅读的目录和 PDF 页面采用稳定布局。[Apple Motion](https://developer.apple.com/design/human-interface-guidelines/motion) · [Fluent Motion](https://fluent2.microsoft.design/motion)
+- 参考 Carbon 数据表的批量操作分组，将当前选中、勾选写入和实际处理结果分别表达。对照小红书 B 端组件库设计师案例，减少同一工作区内工具和背景的视觉竞争。[Carbon Data Table](https://carbondesignsystem.com/components/data-table/usage/) · [设计师项目页](https://www.ruoxiwang.net/ui-kit-xiaohongshu-chinese)
+- 浏览了 B 站课程章节与抖音作者对不同打扰程度提示的介绍。普通筛查使用就地提示，显式外发前才展示裁图。这里采用的是公开章节及介绍所述原则，未逐帧查验视频。[B 站课程](https://www.bilibili.com/video/BV1U44y1x7ra/) · [抖音作者介绍](https://www.douyin.com/video/7699199951179418907)
+- 查阅 Taste Skill 的视觉层级与实屏复核方法，以及 UI UX Pro Max 的对比度、焦点和反馈建议。两者均为 MIT、未归档。查询时分别为 122,314 和 155,115 星，所阅技能说明和检索脚本最近相关提交分别为 2026-11-07 和 2026-11-23。它们面向设计与代码生成，本程序只采用设计方法，继续使用本机 Tk 界面。实际审阅覆盖说明与相关文件，未安装或运行其工具。[Taste Skill](https://github.com/Leonxlnx/taste-skill) · [UI UX Pro Max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill)
 
 <a name="paper-teal"></a>
 
@@ -10,7 +37,7 @@
 | --- | --- | --- | --- | --- |
 | 日间 | `#F3F1EB` | `#FFFEFB` | `#DAEAE7` | `#204F50` / `#FFFFFF` |
 | 夜间 | `#202529` | `#2B3236` | `#304E51` | `#91CBC2` / `#162927` |
-| 护眼 | `#C9CCBE` | `#E0E3D8` | `#BED3CB` | `#345955` / `#FFFFFF` |
+| 护眼 | `#C9CCBE` | `#E5E3D9` | `#BED3CB` | `#345955` / `#FFFFFF` |
 
 日间用冷灰表头衬托偏暖的内容面。夜间提亮正文与主按钮，同时让长列表维持石墨底色。护眼模式降低大面积底色的亮度与饱和度，输入区稍浅，PDF 保持原色。章节靠字重与底色建立层次，海青细线指示选择，勾号表示写入或确认，梅色错误提示同时给出可读原因。
 
@@ -116,7 +143,7 @@ WinUI Gallery 的局部动效和 SumatraPDF 的渲染队列用于对照设计与
 
 ### 字号、反馈和连续浏览
 
-“视图 → 外观 → 界面字号”的100/110/125%按首次记录的Tk命名字体基线调整，保持字体家族，不叠加缩放误差；ttk间距、行高和勾号跟随。它与系统DPI、PDF图像缩放独立，不主动修改窗口几何。日志和F1使用共享命名字体；保留Windows原生菜单的系统颜色及真实禁用状态，避免夜间文字叠影。
+“视图 → 界面字号”的100/110/125%按首次记录的Tk命名字体基线调整，保持字体家族，不叠加缩放误差；ttk间距、行高和勾号跟随。它与系统DPI、PDF图像缩放独立，不主动修改窗口几何。日志和F1使用共享命名字体；保留Windows原生菜单的系统颜色及真实禁用状态，避免夜间文字叠影。
 
 三主题提供清楚的正文、辅助、待核对、选中、焦点、悬停及错误状态；字段错误有文字说明，不能只靠颜色。说明和设置窗口先预留关闭/应用底栏，再让中间内容滚动。F1检索只改变帮助内的命中标记和快捷表显示；帮助内Ctrl+F不接管工作台查找，不新增全局键位。
 

@@ -173,6 +173,8 @@ class EditorOptionsTests(unittest.TestCase):
         self.assertEqual(toc.read_bytes(), original)
 
     def test_minimum_window_keeps_choices_zoom_and_save_visible(self):
+        self.assertTrue(self.editor._welcome.winfo_manager())
+        self.load_auto()
         self.root.update()
         wanted = {"放大", "缩小", "100%", "保存 JSON 并返回"}
         found = set()
