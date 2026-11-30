@@ -135,8 +135,13 @@ class SettingsPage(ttk.Frame):
         self.base_trace = self.base.trace_add("write", self._address_changed)
         ttk.Checkbutton(service, text="在此设备记住密钥（Windows 凭据管理器）", variable=self.remember,
                         style="Paper.TCheckbutton").grid(row=4, column=1, sticky="w")
-        ttk.Button(service, text="忘记密钥", command=self.forget, style="Sheet.TButton").grid(
-            row=5, column=1, sticky="w", pady=5)
+        probe_actions = ttk.Frame(service, style="Sheet.TFrame")
+        probe_actions.grid(row=5, column=1, sticky="w", pady=5)
+        self.probe_button = ttk.Button(probe_actions, text="用示例图测试连接", command=self.test_service,
+                                       style="Sheet.TButton")
+        self.probe_button.pack(side="left")
+        ttk.Button(probe_actions, text="忘记密钥", command=self.forget, style="Sheet.TButton").pack(side="left", padx=6)
+        self._probe_cancel = self._probe_after = None
         ttk.Label(service, text="使用支持图像的 Chat Completions 接口。密钥默认仅在本次打开时有效。",
                   style="PaperDetail.TLabel", wraplength=460).grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
         ttk.Label(body, textvariable=self.status, style="Muted.TLabel", wraplength=460).grid(
@@ -165,6 +170,48 @@ class SettingsPage(ttk.Frame):
 
     def service_values(self):
         return self.base.get().strip(), self.model.get().strip(), self.key.get().strip(), self.remember.get()
+
+    def test_service(self):
+        from queue import Empty, Queue
+        from threading import Event, Thread
+        from vision_review import chat_endpoint, probe_service
+        if self._probe_cancel is not None:
+            return
+        base, model, key, _ = self.service_values()
+        try:
+            chat_endpoint(base)
+            if not model or not key or not key.isascii() or not key.isprintable():
+                raise ValueError("请填写视觉模型和有效的 API Key。")
+        except ValueError as error:
+            self.status.set(str(error))
+            return
+        cancel = self._probe_cancel = Event()
+        results = Queue(maxsize=1)
+        self.probe_button.state(["disabled"])
+        self.status.set("正在向所填服务发送一张内置目录示例图…")
+
+        def work():
+            try:
+                message = probe_service(base, model, key, cancel)
+            except ValueError as error:
+                message = str(error)
+            except Exception:
+                message = "示例图测试未完成，请检查服务配置。"
+            results.put(message)
+
+        def poll():
+            try:
+                message = results.get_nowait()
+            except Empty:
+                self._probe_after = self.after(100, poll)
+                return
+            self._probe_after = self._probe_cancel = None
+            self.probe_button.state(["!disabled"])
+            self.status.set(message if (base, model, key) == self.service_values()[:3]
+                            else "配置已变化，请用当前配置重新测试。")
+
+        Thread(target=work, daemon=True, name="vision-sample").start()
+        self._probe_after = self.after(100, poll)
 
     def _address_changed(self, *_):
         self.key.set("")
@@ -200,6 +247,10 @@ class SettingsPage(ttk.Frame):
         self.on_finish(True)
 
     def destroy(self):
+        if self._probe_cancel is not None:
+            self._probe_cancel.set()
+        if self._probe_after is not None:
+            self.after_cancel(self._probe_after)
         if self._size_after is not None:
             self.after_cancel(self._size_after)
         self.base.trace_remove("write", self.base_trace)

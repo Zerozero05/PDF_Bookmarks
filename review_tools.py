@@ -626,6 +626,9 @@ def merge_recognition(draft, diff, accepted_ids, *, allow_protected=()):
         entry.note = (entry.note + " 局部重识别结果，请重新核对标题、层级与目标页。").strip()
         if record.kind == "change":
             index = record.existing_indices[0]
+            prior = result.entries[index]
+            if entry.pdf_page == prior.pdf_page and entry.target_point is None:
+                entry.target_point = prior.target_point
             result.entries[index] = entry
             changed_indices.add(index)
         elif record.kind == "new":

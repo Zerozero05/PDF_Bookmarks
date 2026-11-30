@@ -87,6 +87,11 @@ def _validated_state(state):
             raise ValueError("确认状态须为布尔值。")
         if confirmed and (entry.get("pdf_page") is None or not entry["title"].strip()):
             raise ValueError("目标页未知或标题为空的条目不能标为已确认。")
+        if entry.get("target_point") is not None:
+            from bookmark_destinations import target_point
+            target_point(entry["target_point"])
+            if entry.get("pdf_page") is None:
+                raise ValueError("页内落点需要目标页。")
         rect = entry.get("source_rect")
         if rect is not None:
             if (not isinstance(rect, list) or len(rect) != 4
@@ -99,6 +104,11 @@ def _validated_state(state):
         raise ValueError("草稿目录页、识别方法或备注格式无效。")
     for page in data["toc_pages"]:
         _integer(page, "目录PDF页", maximum=count)
+    if type(data.get("preserve_printed_pages", False)) is not bool:
+        raise ValueError("保留印刷页选项须为布尔值。")
+    if data.get("page_labels") is not None:
+        from bookmark_destinations import label_rules
+        label_rules(data["page_labels"], count)
     titles = data.get("source_titles")
     if titles is not None and (not isinstance(titles, list) or any(not isinstance(title, str) for title in titles)):
         raise ValueError("原始标题须为文字数组或留空。")
@@ -134,6 +144,8 @@ def restore_state(state):
     for entry in data["entries"]:
         if entry.get("source_rect") is not None:
             entry["source_rect"] = tuple(entry["source_rect"])
+        if entry.get("target_point") is not None:
+            entry["target_point"] = tuple(entry["target_point"])
         entries.append(DraftEntry(**entry))
     data["entries"] = entries
     return Draft(**data), clean["numbering_sources"], clean["options"]

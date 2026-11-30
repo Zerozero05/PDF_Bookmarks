@@ -97,6 +97,7 @@ class TocEditor:
             self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.events = queue.Queue()
         self.cancel = threading.Event()
+        self.book_workspace = None
         self.closed = self.busy = False
         self._active_action = None
         self.draft = None
@@ -124,8 +125,10 @@ class TocEditor:
         self._saved_state = None
         self._draft_identity = None
         self._render_future = None
+        self._render_idle = None
         self._render_context = None
         self._displayed_page = self._displayed_pdf = self._displayed_token = None
+        self._reveal_target_point = False
         self._visible_indices = set()
         self._review_reasons = {}
         self._issue_refresh_after = None
@@ -273,6 +276,7 @@ class TocEditor:
         self.source_toggle = ttk.Button(book_row, text="文件与识别", style="Disclosure.TButton",
                                         command=self._toggle_source)
         self.source_toggle.grid(row=0, column=2, padx=(6, 3))
+        ttk.Button(book_row, text="书籍工作区…", command=self.open_book_workspace).grid(row=0, column=4, padx=3)
         add_tooltip(self.source_toggle, "展开或收起文件来源、目录页范围和识别操作。")
         if not self.embedded or self._local_settings is not None:
             self.settings_button = self._button(book_row, "识别设置…", lambda: self._open_settings("service"),
@@ -320,6 +324,7 @@ class TocEditor:
         self.source_tabs.add(imported, text="编辑已有 JSON")
         self._path_row(imported, 0, "目录 JSON", self.json, self._choose_json)
         self._button(imported, "载入 JSON", self.import_json).grid(row=0, column=3, padx=(8, 0))
+        self._button(imported, "粘贴目录文本…", self.paste_outline).grid(row=0, column=4, padx=(4, 0))
         ttk.Label(actions, text="目录 PDF 页：").pack(side="left")
         for label, variable in (("起", self.start), ("止", self.end)):
             ttk.Label(actions, text=label).pack(side="left", padx=(3, 2))
@@ -554,6 +559,7 @@ class TocEditor:
         self.entry_menu.add_command(label="折叠所选目录项", command=lambda: self.set_selected_expanded(False), accelerator="−")
         self.entry_menu.add_separator()
         self.entry_menu.add_command(label="批量修改所选标题…", command=self.batch_titles)
+        self.entry_menu.add_command(label="粘贴目录文本…", command=self.paste_outline)
         self._detail_fields = tuple(widget for widget in edit.grid_slaves() if widget is not inspector)
         self._show_fields(False)
         self._build_context_menu()
@@ -598,6 +604,11 @@ class TocEditor:
                                                    command=self._update_source_crop)
         self.preview_location_menu.add_separator()
         self.preview_location_menu.add_command(label="清除此页设置", command=self.clear_page_region)
+        self.preview_location_menu.add_separator()
+        self.preview_location_menu.add_command(label="点击页面设置书签落点", command=self.arm_destination)
+        self.preview_location_menu.add_command(label="移除页内落点", command=self.clear_destination)
+        self.preview_location_menu.add_command(label="用当前页校准本段…", command=self.calibrate_segment)
+        self.preview_location_menu.add_command(label="阅读器页标…", command=self.edit_reader_labels)
         zoom_controls = ttk.Frame(right, padding=(6, 3), style="Toolbar.TFrame")
         zoom_controls.pack(side="bottom", fill="x", pady=(5, 0))
         zoom_group = ttk.Frame(zoom_controls, style="Zoom.TFrame", padding=2)
@@ -1190,7 +1201,15 @@ class TocEditor:
     def _update_location_menu(self):
         index = self._index()
         available = not self.busy and index is not None and valid_target(self.draft.entries[index], self.draft.page_count)
-        self.preview_location_menu.entryconfigure("回到所选目标页", state="normal" if available else "disabled")
+        menu = self.preview_location_menu
+        menu.entryconfigure("回到所选目标页", state="normal" if available else "disabled")
+        entry = self.draft.entries[index] if index is not None else None
+        ready = (not self.busy and self._displayed_page is not None and self._displayed_token == self._render_token)
+        for label, enabled in (("点击页面设置书签落点", ready and entry),
+                               ("移除页内落点", not self.busy and entry and entry.target_point is not None),
+                               ("用当前页校准本段…", ready and entry and entry.printed_page is not None),
+                               ("阅读器页标…", not self.busy and self.draft is not None)):
+            menu.entryconfigure(label, state="normal" if enabled else "disabled")
 
     def _context_target(self):
         index = self._index()
@@ -1198,6 +1217,7 @@ class TocEditor:
             self._preview_kind = "target"
             self.preview_page.set(str(self.draft.entries[index].pdf_page))
             self._candidate_anchor = None
+            self._reveal_target_point = True
             self.show_page(reuse=True)
         elif not self.busy:
             self.preview_status.set("请先选中目标 PDF 页已确定的目录项。")
@@ -1246,7 +1266,8 @@ class TocEditor:
             if self._draft_identity is not None and (stat.st_size, stat.st_mtime_ns) != self._draft_identity:
                 raise ValueError("PDF 已变化，旧恢复文件保持不变；请重新识别或导入当前 PDF 后再暂存。")
             self._apply_auto(report=False)
-            state = self._history_state()
+            saved_state = self._history_state()
+            state = {**saved_state, "options": dict(saved_state["options"])}
             state["options"].update({"selection": self._index(), "page": self.preview_page.get(),
                                      "column_mode": COLUMN_MODES[self.column_mode.get()],
                                      "scale": self._preview_scale, "regions": {str(k): v for k, v in self.page_regions.items()},
@@ -1268,7 +1289,7 @@ class TocEditor:
                 self.store.archive(self.draft.pdf_path)
                 path = self.store.save(self.draft.pdf_path, state, replace_invalid=True)
             self._autosave_blocked = False
-            self._saved_state = self._history_state()
+            self._saved_state = saved_state
             self._set_draft_status("草稿已暂存。未核对项已保留。", path)
             return True
         except (ValueError, OSError) as error:
@@ -1730,7 +1751,7 @@ class TocEditor:
         self._operation += 1
         token = self._operation
         self._active_action = action
-        if action not in ("vision_preview", "partial"):
+        if action not in ("vision_preview", "partial", "calibration"):
             self._render_token += 1
         self._set_busy(True)
         if action == "saved":
@@ -1747,6 +1768,19 @@ class TocEditor:
             self.executor.submit(work)
         except RuntimeError as error:
             self._set_busy(False)
+            self._error(error)
+
+    def open_book_workspace(self):
+        from book_workspace_ui import BookWorkspace
+        from config_manager import settings_path
+        from sqlite3 import Error as DatabaseError
+        try:
+            if self.book_workspace is None:
+                root = self.store.root_dir.parent if self.store else settings_path(self.recognition_profile.path).parent
+                self.book_workspace = BookWorkspace(self, root / "books.sqlite3")
+            self.book_workspace.window.deiconify()
+            self.book_workspace.window.lift()
+        except (OSError, ValueError, DatabaseError) as error:
             self._error(error)
 
     def generate(self):
@@ -1803,6 +1837,9 @@ class TocEditor:
             self.cancel_button.configure(state="disabled")
 
     def _poll(self):
+        if self._poll_after is not None:
+            self.window.after_cancel(self._poll_after)
+        self._poll_after = None
         if self.closed:
             return
         try:
@@ -1882,6 +1919,10 @@ class TocEditor:
                         self._update_save_location()
                         details = "；".join(str(note) for note in self.draft.notes)
                         self.status.set(f"{self.draft.method}。{details}")
+                elif action == "paste_empty" and not self.cancel.is_set():
+                    self._offer_paste(value, fresh=True)
+                elif action == "calibration" and not self.cancel.is_set():
+                    self._offer_calibration(*value)
                 elif action == "vision_preview":
                     if not self.cancel.is_set():
                         self._offer_vision_request(*value)
@@ -1902,7 +1943,8 @@ class TocEditor:
                     self.status.set("目录 JSON 已保存；工作台保留打开，可继续暂存校对草稿。")
         except queue.Empty:
             pass
-        self._poll_after = self.window.after(80, self._poll)
+        pending = self._render_future is not None and not self._render_future.done()
+        self._poll_after = self.window.after(16 if pending or not self.events.empty() else 80, self._poll)
 
     def _load_mapping(self):
         mapping = self.draft.mapping or {}
@@ -2108,6 +2150,7 @@ class TocEditor:
         if self._preview_kind == "source" and entry.source_page is not None:
             self.show_source(reuse=True)
         elif valid_target(entry, self.draft.page_count):
+            self._reveal_target_point = True
             self.preview_page.set(str(entry.pdf_page))
             self.show_page(reuse=True)
         else:
@@ -2153,6 +2196,8 @@ class TocEditor:
         confirmation_changed = entry.confirmed != self.confirmed.get()
         if (entry.level, entry.title) != (level, title):
             self._numbering_sources.pop(id(entry), None)
+        if entry.pdf_page != pdf:
+            entry.target_point = None
         entry.level, entry.title, entry.printed_page, entry.pdf_page = level, title, printed, pdf
         entry.confirmed = self.confirmed.get()
         if changed:
@@ -2706,8 +2751,12 @@ class TocEditor:
     def _apply_auto(self, report=False):
         if self.closed or self.busy or self._editing_index is None:
             return True
+        entry = self.draft.entries[self._editing_index]
+        if (not self._dirty_fields and self.confirmed.get() == entry.confirmed
+                and self.pdf.get() == str(self.draft.pdf_path)):
+            return True
         try:
-            old_target = self.draft.entries[self._editing_index].pdf_page
+            old_target = entry.pdf_page
             index = self._commit_edit()
             entry = self.draft.entries[index]
             self.tree.item(str(index), text=entry.title, values=self._row_values(entry), tags=self._row_tags(index))
@@ -3013,6 +3062,128 @@ class TocEditor:
         except ValueError as error:
             self.preview_status.set(str(error))
 
+    def paste_outline(self):
+        if self.closed or self.busy or not self._apply_auto(report=True):
+            return
+        try:
+            pdf = self._pdf_path()
+            if self.draft is not None:
+                self._same_pdf()
+                return self._offer_paste(self.draft)
+        except (ValueError, OSError) as error:
+            return self._error(error)
+        def empty():
+            import pymupdf
+            from toc_generation import Draft
+            with pymupdf.open(pdf) as doc:
+                if not doc.is_pdf or doc.needs_pass or not doc.page_count:
+                    raise ValueError("请选择可读取的 PDF。")
+                return Draft(pdf, doc.page_count, [], [], None, "粘贴文本", [])
+        self._run("paste_empty", empty)
+
+    def _offer_paste(self, draft, fresh=False):
+        from outline_dialogs import paste_chapter
+        index = None if fresh else self._index()
+        document = pdf_identity(draft.pdf_path)
+        def apply(start, stop, rows):
+            if self.busy or self._pdf_path() != draft.pdf_path or pdf_identity(draft.pdf_path) != document:
+                raise ValueError("PDF 已变化，请重新打开粘贴窗口。")
+            if fresh:
+                self.draft = draft
+                stat = draft.pdf_path.stat()
+                self._draft_identity = (stat.st_size, stat.st_mtime_ns)
+                self._loaded_json = None
+                self._numbering_sources.clear()
+                self.history.reset(self._history_state())
+                self._fold_loaded_source()
+                self._load_mapping()
+            for entry in draft.entries[start:stop]:
+                self._manual_tokens.discard(self._entry_token(entry))
+                self._numbering_sources.pop(id(entry), None)
+            if draft.source_titles is not None:
+                draft.source_titles[start:stop] = [row.title for row in rows]
+            draft.entries[start:stop] = rows
+            draft.preserve_printed_pages = True
+            self._refresh(start)
+            self._update_save_location()
+            self.status.set(f"已加入 {len(rows)} 项。页码未知的条目可用目标页校准，可一次撤销。")
+        return self._review_window("paste", lambda: paste_chapter(self.window, draft, index, apply))
+
+    def arm_destination(self):
+        index = self._index()
+        if self.busy or index is None or not self._apply_auto(report=True) or self._displayed_page is None:
+            self.status.set("请先选择一项目录，并在右侧打开目标 PDF 页。")
+            return
+        self._armed_destination = self.draft.entries[index], self._displayed_token
+        self._region_drag = None
+        self.region_tool.set("设置书签落点")
+        self.preview_status.set("点击正文标题所在位置，将该处设为当前书签的落点。")
+
+    def _set_destination(self, index, page, point):
+        entry = self.draft.entries[index]
+        entry.pdf_page, entry.target_point, entry.confirmed = page, point, False
+        entry.confidence = "手工校正"
+        entry.note = "已设置页内落点，请核对。" if point is not None else "已恢复整页定位，请核对。"
+        self._manual_tokens.add(self._entry_token(entry))
+        self._preview_kind = "target"
+        self._refresh(index)
+        self._draw_overlays()
+        self.status.set(entry.note)
+
+    def clear_destination(self):
+        index = self._index()
+        if not self.busy and index is not None and self._apply_auto(report=True):
+            entry = self.draft.entries[index]
+            if entry.target_point is not None:
+                self._set_destination(index, entry.pdf_page, None)
+
+    def edit_reader_labels(self):
+        if self.draft is None or self.busy or not self._apply_auto(report=True):
+            self.status.set("请先载入目录。")
+            return
+        from outline_dialogs import edit_page_labels
+        def apply(spec):
+            self.draft.page_labels = spec
+            self._remember()
+            self.status.set("页标设置已记入草稿，随 JSON 保存。")
+        return self._review_window("page_labels", lambda: edit_page_labels(self.window, self.draft, apply))
+
+    def calibrate_segment(self):
+        if self.busy or self.draft is None or not self._apply_auto(report=True):
+            return
+        from outline_workflow import calibration, sample_pages
+        try:
+            self._same_pdf()
+            if (self._displayed_token != self._render_token or self._displayed_page is None
+                    or self._displayed_pdf != self._pdf_path() or self.preview_page.get().strip() != str(self._displayed_page)):
+                raise ValueError("请先在预览区打开锚点对应的实际 PDF 页。")
+            protected = {i for i, e in enumerate(self.draft.entries)
+                         if self._entry_token(e) in self._manual_tokens or e.confidence == "手工校正"}
+            changes = calibration(self.draft.entries, [int(i) for i in self.tree.selection()], self._index(),
+                                  self._displayed_page, self.draft.page_count, protected)
+            if not changes:
+                self.status.set("范围内没有需要校准的待核对页码。")
+                return
+            pdf = self._pdf_path()
+            identity = pdf_identity(pdf)
+            self._run("calibration", lambda: (changes, sample_pages(pdf, changes, self.cancel), identity))
+        except (ValueError, OSError) as error:
+            self._error(error)
+
+    def _offer_calibration(self, changes, evidence, identity):
+        from outline_dialogs import review_calibration
+        def apply():
+            if pdf_identity(self._pdf_path()) != identity:
+                raise ValueError("PDF 已变化，请重新校准。")
+            self.draft.preserve_printed_pages = True
+            for row in changes:
+                entry = self.draft.entries[row.index]
+                entry.pdf_page, entry.target_point, entry.confirmed = row.after, None, False
+                entry.note = "由本段锚点计算，请核对目标页。"
+            self._refresh(changes[0].index)
+            self.status.set(f"已校准 {len(changes)} 项，可一次撤销。")
+        return self._review_window("calibration", lambda: review_calibration(self.window, changes, evidence, apply))
+
     def _region_tool_changed(self, _event=None):
         self._vision_drag_page = None
         if self.region_tool.get() != "浏览":
@@ -3033,6 +3204,20 @@ class TocEditor:
                 max(0.0, min(1.0, self.canvas.canvasy(event.y) / self._photo.height())))
 
     def _region_start(self, event):
+        if self.region_tool.get() == "设置书签落点":
+            armed = getattr(self, "_armed_destination", None)
+            self.region_tool.set("浏览")
+            self._armed_destination = None
+            point = self._canvas_point(event)
+            index = self._index()
+            if (not self.busy and armed and index is not None and self.draft.entries[index] is armed[0]
+                    and self._displayed_token == armed[1] and point is not None
+                    and 0 <= self.canvas.canvasx(event.x) < self._photo.width()
+                    and 0 <= self.canvas.canvasy(event.y) < self._photo.height()):
+                self._set_destination(index, self._displayed_page, point)
+            else:
+                self.status.set("页面或选中项已改变，请重新设置书签落点。")
+            return "break"
         if self.busy or self.region_tool.get() == "浏览":
             return
         self._region_drag = self._canvas_point(event)
@@ -3139,6 +3324,16 @@ class TocEditor:
             self.canvas.create_line(x, 0, x, height, fill="#d36b00", width=2, dash=(6, 3), tags="review_overlay")
         anchor = self._candidate_anchor
         index = self._index()
+        reveal = self._reveal_target_point
+        self._reveal_target_point = False
+        if index is not None and self._preview_kind == "target":
+            entry = self.draft.entries[index]
+            if entry.target_point is not None and entry.pdf_page == page:
+                if reveal:
+                    x, y = entry.target_point
+                    self._reveal_source_rect((x, y, x, y))
+                from bookmark_destinations import draw_point
+                draw_point(self.canvas, width, height, entry.target_point, tag="review_overlay")
         if anchor is None and self._preview_kind == "source" and index is not None:
             entry = self.draft.entries[index]
             anchor = entry.source_page, entry.source_rect
@@ -3255,10 +3450,23 @@ class TocEditor:
                 if not self.closed and token == self._render_token:
                     self.events.put(("render_error", token, str(error)))
 
-        try:
-            self._render_future = self.executor.submit(work)
-        except RuntimeError as error:
-            self.preview_status.set(str(error))
+        if self._render_idle is not None:
+            self.window.after_cancel(self._render_idle)
+        def submit():
+            self._render_idle = None
+            if self.closed or token != self._render_token:
+                return
+            try:
+                self._render_future = self.executor.submit(work)
+                if self._poll_after is not None:
+                    self.window.after_cancel(self._poll_after)
+                    self._poll_after = self.window.after(16, self._poll)
+            except RuntimeError as error:
+                self.preview_status.set(str(error))
+        if reuse:
+            self._render_idle = self.window.after_idle(submit)
+        else:
+            submit()
 
     def _set_save_problem(self, message=""):
         if message:
@@ -3416,6 +3624,9 @@ class TocEditor:
             self.window.after_cancel(self._draft_offer_after)
             self._draft_offer_after = None
         self.closed = True
+        if self.book_workspace is not None:
+            self.book_workspace.close()
+            self.book_workspace = None
         if self._local_settings is not None:
             self.recognition_profile.session_key = ""
             self._local_settings = None
@@ -3435,7 +3646,10 @@ class TocEditor:
         if self._render_future is not None:
             self._render_future.cancel()
         self._cancel_zoom()
-        if hasattr(self, "_poll_after"):
+        if self._render_idle is not None:
+            self.window.after_cancel(self._render_idle)
+            self._render_idle = None
+        if getattr(self, "_poll_after", None) is not None:
             self.window.after_cancel(self._poll_after)
         self._cancel_edit_timer()
         self._close_inline()

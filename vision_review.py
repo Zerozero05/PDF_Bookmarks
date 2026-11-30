@@ -46,7 +46,11 @@ def read_region(base, model, key, image, layout, cancel):
         with build_opener(_FixedDestination()).open(request, timeout=50) as response:
             raw = response.read(1024 * 1024 + 1)
     except HTTPError as error:
-        raise ValueError(f"视觉接口返回 HTTP {error.code}，请检查地址、密钥、配额与模型。") from None
+        tips = {400: "请检查视觉模型及图像输入格式。", 401: "密钥未获认可，请检查 API Key。",
+                403: "请检查项目权限和模型访问范围。", 404: "请检查服务地址与模型名称。",
+                429: "服务限流或额度不足，请检查配额并稍后重试。"}
+        error.close()
+        raise ValueError(f"视觉接口返回 HTTP {error.code}。{tips.get(error.code, '请检查服务状态。')}") from None
     except (URLError, OSError, HTTPException):
         raise ValueError("未收到视觉接口的完整响应，请检查连接。") from None
     if cancel.is_set():
@@ -63,6 +67,23 @@ def read_region(base, model, key, image, layout, cancel):
         return json.loads(content)["rows"]
     except (AttributeError, IndexError, TypeError, KeyError, UnicodeError, json.JSONDecodeError):
         raise ValueError("视觉模型未返回完整的目录 JSON，请核对模型能力或缩小选区。") from None
+
+
+def probe_service(base, model, key, cancel):
+    """Exercise the same image request and schema as a real review with synthetic content."""
+    import pymupdf
+    with pymupdf.open() as sample:
+        page = sample.new_page(width=360, height=95)
+        page.insert_text((14, 34), "Chapter 1  Basics ................... 7", fontsize=15)
+        page.insert_text((38, 66), "1.1  Example .................... 9", fontsize=15)
+        image = page.get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5), alpha=False).tobytes("png")
+    rows = read_region(base, model, key, image, "单栏", cancel)
+    draft = region_draft(rows, None, 9, 1, (0, 0, 1, 1))
+    expected = [(1, 7, "basics"), (2, 9, "example")]
+    if len(draft.entries) != 2 or any(e.level != level or e.printed_page != page or word not in e.title.lower()
+                                     for e, (level, page, word) in zip(draft.entries, expected)):
+        raise ValueError("服务已返回目录，但示例的标题、层级或页码没有全部识别正确。")
+    return "测试通过。模型读出了示例图的两级标题和两个页码。"
 
 
 def region_draft(rows, pdf, page_count, page, rect):

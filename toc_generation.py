@@ -33,6 +33,7 @@ class DraftEntry:
     confirmed: bool = False
     source_page: int | None = None
     source_rect: tuple[float, float, float, float] | None = None
+    target_point: tuple[float, float] | None = None
 
 
 @dataclass
@@ -45,6 +46,8 @@ class Draft:
     method: str
     notes: list[str]
     source_titles: list[str] | None = None
+    page_labels: dict | None = None
+    preserve_printed_pages: bool = False
 
 
 @dataclass
@@ -186,6 +189,8 @@ def apply_mapping(draft, mapping):
     draft.mapping = clean
     for entry, target in zip(draft.entries, targets):
         if entry.printed_page is not None:
+            if entry.pdf_page != target:
+                entry.target_point = None
             entry.pdf_page = target
             entry.confirmed = False
             entry.confidence = "待确认"
@@ -199,6 +204,8 @@ def to_toc(draft):
     mapping = _mapping(draft.mapping, draft.page_count) if draft.mapping is not None else None
     roots, parents = [], []
     previous = 0
+    extended = draft.page_labels is not None or any(e.target_point is not None for e in draft.entries)
+    has_extras = extended
     for index, entry in enumerate(draft.entries, 1):
         level = _integer(entry.level, f"第 {index} 项层级", positive=True)
         if level > previous + 1:
@@ -218,6 +225,12 @@ def to_toc(draft):
             node["page"] = printed
         else:
             node["pdf_page"] = target
+            if printed is not None and (has_extras or draft.preserve_printed_pages):
+                node["printed_page"] = printed
+                extended = True
+        if entry.target_point is not None:
+            from bookmark_destinations import target_point
+            node["target_point"] = list(target_point(entry.target_point))
         parents = parents[:level - 1]
         if level == 1:
             roots.append(node)
@@ -225,7 +238,11 @@ def to_toc(draft):
             parents[-1].setdefault("children", []).append(node)
         parents.append(node)
         previous = level
-    result = {"version": 1, "bookmarks": roots}
+    result = {"version": 2 if extended else 1, "bookmarks": roots}
+    if draft.page_labels is not None:
+        from bookmark_destinations import label_rules
+        label_rules(draft.page_labels, draft.page_count)
+        result["page_labels"] = dict(draft.page_labels)
     if mapping is not None:
         result["mapping"] = mapping
     return result
@@ -268,8 +285,10 @@ def load_draft(pdf_path, toc_path):
     plan = inspect_pdf(pdf_path, toc_path)
     with Path(toc_path).open(encoding="utf-8-sig") as stream:
         data = json.load(stream)
-    entries = [DraftEntry(row["level"], row["title"], row["printed_page"], row["pdf_page"], "已导入", "来自已校验的 JSON。", True) for row in plan.preview]
-    return Draft(plan.pdf_path, plan.page_count, entries, [], data.get("mapping"), "导入 JSON", [])
+    entries = [DraftEntry(row["level"], row["title"], row["printed_page"], row["pdf_page"], "已导入", "来自已校验的 JSON。", True,
+                          target_point=row.get("target_point")) for row in plan.preview]
+    return Draft(plan.pdf_path, plan.page_count, entries, [], data.get("mapping"), "导入 JSON", [], page_labels=plan.page_labels,
+                 preserve_printed_pages=data.get("version") == 2)
 
 
 def _engine():
@@ -643,14 +662,32 @@ def _hierarchy(parts, layout):
         groups.append(key)
         if not (_CHAPTER.match(title) or _FRONT.match(title) or _ROOT.match(title) or _LEVEL_ROOT.match(title)):
             bases[key] = min(bases.get(key, x), x)
+    # An isolated bibliography keeps its book-level role. Repeated lists inside
+    # different chapters provide stronger evidence for a chapter bibliography.
+    chapters = set()
+    owner = None
+    chapter_refs = set()
+    last_chapter = -1
+    for i, (title, _, _, _) in enumerate(parts):
+        if _CHAPTER.match(title) and not _PART.match(title):
+            owner = last_chapter = i
+        elif re.fullmatch(r"参考文献|references|bibliography", title.strip(), re.I) and owner is not None:
+            chapter_refs.add(i)
+            chapters.add(owner)
+        elif _FRONT.match(title) or _ROOT.match(title):
+            owner = None
+    interior_refs = {i for i in chapter_refs if i < last_chapter} if len(chapters) >= 2 else set()
     result, previous, part, parent = [], 0, False, None
-    for (title, _, _, _), (_, x), group in zip(parts, layout, groups):
+    for i, ((title, _, _, _), (_, x), group) in enumerate(zip(parts, layout, groups)):
         local, note = _level(title), ""
         if _PART.match(title):
             level, part, parent = 1, True, None
         elif _CHAPTER.match(title):
             level = 2 if part else 1
             parent = level
+        elif i in interior_refs and parent is not None:
+            level = parent + 1
+            note = "不同章节重复出现参考文献，按章内条目处理，请核对。"
         elif _FRONT.match(title) or _ROOT.match(title) or _LEVEL_ROOT.match(title):
             level, part = 1, False
             parent = 1 if re.match(r"^(?:附录|appendix\b)", title, re.I) else None
@@ -1247,7 +1284,13 @@ def generate_toc(pdf_path, *, toc_start=None, toc_end=None, offset=None, prefer_
         if prefer_existing:
             outline = doc.get_toc()
             if outline:
-                entries = [DraftEntry(level, title, None, page if 1 <= page <= count else None, "待确认", "来自已有 PDF 书签，请检查完整性。") for level, title, page in outline]
+                from bookmark_destinations import existing_point
+                entries = []
+                for (level, title, page), xref in zip(outline, doc.get_outline_xrefs()):
+                    target = page if 1 <= page <= count else None
+                    point = existing_point(doc, xref, target) if target is not None else None
+                    entries.append(DraftEntry(level, title, None, target, "待确认", "来自已有 PDF 书签，请检查完整性。",
+                                              target_point=point))
                 return Draft(path, count, entries, [], None, "已有 PDF 书签", ["复用了已有书签；可能不完整，仍需确认。"])
 
         cache, methods = {}, set()

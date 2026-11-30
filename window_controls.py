@@ -115,9 +115,13 @@ class TitlebarPin:
             self.button.place(relx=1, x=-6, y=2, anchor="ne")
         self._trace = variable.trace_add("write", self._refresh)
         self._refresh()
-        for sequence in ("<Configure>", "<Map>", "<Unmap>"):
-            self._bindings.append((sequence, root.bind(sequence, self._position, add="+")))
-        self._bindings.append(("<FocusIn>", root.bind("<FocusIn>", self._queue_topmost, add="+")))
+        # Toplevel bindings also see every descendant's Map/Unmap when a tab
+        # changes. A tag on the owner alone keeps these callbacks off that path.
+        self._owner_tag = f"PdfCaptionOwner{id(self)}"
+        root.bindtags((self._owner_tag, *root.bindtags()))
+        for sequence, callback in (("<Configure>", self._position), ("<Map>", self._position),
+                                   ("<Unmap>", self._position), ("<FocusIn>", self._queue_topmost)):
+            self._bindings.append((sequence, root.bind_class(self._owner_tag, sequence, callback)))
         self._position()
 
     def _refresh(self, *_):
@@ -177,8 +181,10 @@ class TitlebarPin:
             self.root.after_cancel(self._topmost_after)
             self._topmost_after = None
         self.variable.trace_remove("write", self._trace)
+        self.root.bindtags(tuple(tag for tag in self.root.bindtags() if tag != self._owner_tag))
         for sequence, callback in self._bindings:
-            self.root.unbind(sequence, callback)
+            self.root.unbind_class(self._owner_tag, sequence)
+            self.root.deletecommand(callback)
         self._bindings.clear()
         if self.popup is not None:
             self.popup.destroy()

@@ -71,6 +71,7 @@ class BookmarkWindow:
         self._render_after = None
         self._preview_scale = 1.0
         self._preview_target = None
+        self._bookmark_point = None
         self._preview_position = None
         self._preview_key = None
         self._wheel = PreviewWheel()
@@ -529,7 +530,9 @@ class BookmarkWindow:
         getattr(editor, action)()
 
     def _select_workspace(self, page):
-        if self.closed or self._workspace_busy():
+        reading_directory = (not self.busy and getattr(self.editor, "_active_action", None) == "draft"
+                             and page in (self.main_page, self.editor_page))
+        if self.closed or self._workspace_busy() and not reading_directory:
             return "break"
         if self.workspace_tabs.select() == str(page):
             return "break"
@@ -1585,6 +1588,7 @@ class BookmarkWindow:
         self.events.put(("preview_done", errors))
 
     def _clear_bookmarks(self):
+        self._bookmark_point = None
         self._bookmark_list_item = None
         self._render_token += 1
         self._cancel_preview_render()
@@ -1662,11 +1666,16 @@ class BookmarkWindow:
             return
         bookmark = self.bookmark_rows[selection[0]]
         target = bookmark["pdf_path"], bookmark["pdf_page"]
+        point = bookmark.get("target_point")
+        moved = point != self._bookmark_point
+        self._bookmark_point = point
         self.preview_heading.set(f"原页预览 · {bookmark['title']}")
         self._preview_heading_tip.text = f"{bookmark['title']}\nPDF 第 {bookmark['pdf_page']} 页"
         if target == self._preview_target and self._preview_key is not None:
             key = self._preview_request_key(target[0])
             if key == self._preview_key or (self._render_after is not None and key and key[0] == self._preview_key[0]):
+                if moved and self._displayed_page == target[1]:
+                    self._show_bookmark_point(reveal=True)
                 return
         self.image_canvas.delete("all")
         self._render_photo = self._displayed_page = None
@@ -1677,6 +1686,19 @@ class BookmarkWindow:
         self.image_canvas.xview_moveto(0)
         self.image_canvas.yview_moveto(0)
         self._schedule_preview_render()
+
+    def _show_bookmark_point(self, reveal=False):
+        self.image_canvas.delete("bookmark_point")
+        if self._bookmark_point is None or self._render_photo is None:
+            return
+        from bookmark_destinations import draw_point
+        canvas = self.image_canvas
+        width, height = self._render_photo.width(), self._render_photo.height()
+        draw_point(canvas, width, height, self._bookmark_point, origin=8, tag="bookmark_point")
+        if reveal:
+            x, y = self._bookmark_point
+            canvas.xview_moveto(max(0, x - canvas.winfo_width() / (3 * width)))
+            canvas.yview_moveto(max(0, y - canvas.winfo_height() / (4 * height)))
 
     def _cancel_preview_render(self):
         if self._render_after is not None:
@@ -1748,7 +1770,8 @@ class BookmarkWindow:
         if self.closed:
             self.session_cache.clear()
             return
-        self.events.put(("render_done", (token, pdf, page, png, error)))
+        if token == self._render_token:
+            self.events.put(("render_done", (token, pdf, page, png, error)))
 
     def _write(self):
         if self.busy:
@@ -1779,6 +1802,9 @@ class BookmarkWindow:
         hidden = sum(iid not in visible for iid, _item in selected)
         if hidden:
             prompt = f"本次勾选包含 {hidden} 本被筛选隐藏的 PDF。\n" + prompt
+        label_count = sum(item["plan"].page_labels is not None for _, item in targets)
+        if label_count:
+            prompt = f"其中 {label_count} 本将按目录 JSON 设置阅读器页标。\n" + prompt
         plans = [(iid, item["plan"]) for iid, item in selected]
         if not messagebox.askyesno("确认写入勾选的 PDF", prompt, parent=self.root):
             return
@@ -1897,6 +1923,7 @@ class BookmarkWindow:
                         self._render_photo = preview_photo(self.root, png)
                         self.image_canvas.create_image(8, 8, image=self._render_photo, anchor="nw")
                         self.image_canvas.configure(scrollregion=self.image_canvas.bbox("all"))
+                        self._show_bookmark_point(reveal=self._preview_position is None)
                         if self._preview_position is not None:
                             restore_preview_anchor(self.image_canvas, self._render_photo, self._preview_position)
                             self._preview_position = None

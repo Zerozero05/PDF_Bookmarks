@@ -1,5 +1,23 @@
 # PDF_Bookmarks 完整使用说明
 
+<a name="chapter-workflow"></a>
+
+### 章节校准与书签定位（开发版）
+
+| 想完成的操作 | 入口与用法 |
+| --- | --- |
+| 从文本补一章 | 打开 PDF 后，在「文件与识别 → 编辑已有 JSON」点「粘贴目录文本」。已有目录也可从「目录操作」打开。每行一项，用点线、Tab 或至少两个空格分隔末尾页码。先预览，再追加、插入子项或替换所选项及子项。缺少映射的页码需校准。 |
+| 多个目标页同时偏移 | 选中有印刷页的条目，在右侧查看它应到达的实际页。选「页面工具 → 定位 → 用当前页校准本段」。单选从该处到本章末，Shift 连选可指定范围。预览中的「未抽查」和「未取得文字证据」需要人工核对。 |
+| 直接跳到页中一个标题 | 右侧先打开实际目标页，在「页面工具 → 定位」选「点击页面设置书签落点」，再点击标题。校对后按 Enter 确认。多个书签可以跳到同一页的不同位置。该菜单也可移除落点。 |
+| 阅读器显示前言 i、ii 和正文 1、2 | 在「页面工具 → 定位 → 阅读器页标」填写前言与正文的实际起页。写入后会替换该书原有页标。选择「保留 PDF 自身页标」即可取消这次替换。 |
+| 检查视觉 API 是否适合复核目录 | 在「识别设置 → AI 服务」填写地址、视觉模型和密钥，点击「用示例图测试连接」。只发送内置示例图，是否保存设置由你决定。 |
+
+普通目录继续输出版本 1 的 JSON。带页内坐标、显式页标，或需要同时保存手工指定的实际页和印刷页时，开发版可输出版本 2。页内坐标是显示页上的 0–1 相对位置。v2.0.0 正式程序仅支持版本 1 的 JSON；新程序可读取两种。草稿里的改动先核对、保存，再由写入页写入 PDF。原件的备份与清理沿用写入页已有选项。
+
+借鉴了目录文本编辑、原页定位、分段纠偏及识别核验的交互思路。这些操作复用程序已有的 Tk、PyMuPDF 和视觉接口，扫描仍用本地 OCR。参考项目见 [pdf-toc-ocr](https://github.com/ennheng/pdf-toc-ocr)、[autoContents](https://github.com/NatsUIJM/autoContents)、[toc_forge](https://github.com/electroniccc/toc_forge)、[QuickOutline](https://github.com/ririv/QuickOutline)、[PDFPatcher](https://github.com/wmjordan/PDFPatcher) 和 [pdf-bookmark-tool](https://github.com/neulf/pdf-bookmark-tool)。
+
+### 正式版操作指南
+
 本页适用于 v2.0.0。正式附件见 [GitHub Releases](https://github.com/Zerozero05/PDF_Bookmarks/releases)，两种 GUI 均支持共享专注、列宽记忆、右键操作及 F1 帮助。
 
 写入页先选文件并预览。单本预览成功时，顶栏「文件队列」可展开勾选、文件来源和列表操作，再点一次回到宽幅预览。处理多本书时队列直接显示。

@@ -12,6 +12,7 @@ def plan_record(plan, existing):
         "pdf": str(plan.pdf_path), "toc": str(plan.toc_path),
         "page_count": plan.page_count, "existing_count": len(plan.existing),
         "existing_bookmarks": plan.existing, "bookmarks": plan.preview,
+        **({"page_labels": plan.page_labels} if plan.page_labels is not None else {}),
         "action": "skip" if plan.existing and existing == "skip" else "write",
     }
 
@@ -19,6 +20,9 @@ def plan_record(plan, existing):
 def print_plan(record):
     print(f"\nPDF：{record['pdf']}（{record['page_count']} 页）")
     print(f"已有书签：{record['existing_count']}；正式操作：{record['action']}")
+    if labels := record.get("page_labels"):
+        front = f"前言 i 从 PDF 第 {labels['front']} 页开始；" if "front" in labels else ""
+        print(f"阅读器页标：{front}正文 1 从 PDF 第 {labels['body']} 页开始。")
     for item in record["bookmarks"]:
         printed = item["printed_page"]
         source = f"印刷页 {printed}" if printed is not None else "直接指定"

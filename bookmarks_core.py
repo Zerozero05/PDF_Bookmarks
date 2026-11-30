@@ -25,6 +25,7 @@ class Plan:
     preview: list[dict]
     existing: list[list]
     source_sha256: str
+    page_labels: dict | None = None
 
 
 def _sha256(path: Path, length: int | None = None) -> str:
@@ -67,12 +68,19 @@ def _unique_keys(pairs):
     return result
 
 
-def _read_toc(path: Path, page_count: int) -> tuple[list[list], list[dict]]:
+def _read_toc(path: Path, page_count: int):
+    from bookmark_destinations import label_rules, target_point
     with path.open("r", encoding="utf-8-sig") as stream:
         root = json.load(stream, object_pairs_hook=_unique_keys)
-    _keys(root, {"version", "mapping", "bookmarks"}, "目录文件")
-    if _integer(root.get("version"), "version") != 1:
-        raise BookmarkError("目录文件的 version 必须为 1。")
+    if not isinstance(root, dict):
+        raise BookmarkError("目录文件须为 JSON 对象。")
+    version = _integer(root.get("version"), "version")
+    if version not in (1, 2):
+        raise BookmarkError("目录文件的 version 必须为 1 或 2。")
+    fields = {"version", "mapping", "bookmarks"}
+    _keys(root, fields | {"page_labels"} if version == 2 else fields, "目录文件")
+    if "page_labels" in root:
+        label_rules(root["page_labels"], page_count)
     mapping = _keys(root.get("mapping", {"offset": 0}), {"offset", "segments"}, "mapping")
     if len(mapping) != 1:
         raise BookmarkError("mapping 必须且只能包含 offset 或 segments。")
@@ -114,7 +122,8 @@ def _read_toc(path: Path, page_count: int) -> tuple[list[list], list[dict]]:
             raise BookmarkError(f"{label} 必须是数组。")
         for index, node in enumerate(nodes, 1):
             location = f"{label}[{index}]"
-            _keys(node, {"title", "page", "pdf_page", "children"}, location)
+            fields = {"title", "page", "pdf_page", "children"}
+            _keys(node, fields | {"target_point", "printed_page"} if version == 2 else fields, location)
             title = node.get("title")
             if not isinstance(title, str) or not title.strip() or "\x00" in title:
                 raise BookmarkError(f"{location}.title 必须是非空文本且不能包含空字符。")
@@ -126,6 +135,12 @@ def _read_toc(path: Path, page_count: int) -> tuple[list[list], list[dict]]:
                 raise BookmarkError(f"书签“{title}”指向 PDF 第 {target} 页，超出 1–{page_count} 页。")
             rows.append([level, title, target])
             preview.append({"level": level, "title": title, "printed_page": printed, "pdf_page": target})
+            if "printed_page" in node:
+                if "pdf_page" not in node:
+                    raise BookmarkError(f"{location}.printed_page 仅随直接 PDF 页保存。")
+                preview[-1]["printed_page"] = _integer(node["printed_page"], f"{location}.printed_page", True)
+            if "target_point" in node:
+                preview[-1]["target_point"] = target_point(node["target_point"])
             if "children" in node:
                 visit(node["children"], level + 1, f"{location}.children")
 
@@ -133,7 +148,7 @@ def _read_toc(path: Path, page_count: int) -> tuple[list[list], list[dict]]:
     if not isinstance(nodes, list) or not nodes:
         raise BookmarkError("bookmarks 必须是非空数组。")
     visit(nodes, 1, "bookmarks")
-    return rows, preview
+    return rows, preview, root.get("page_labels")
 
 
 def _check_path(path: Path) -> None:
@@ -176,10 +191,10 @@ def inspect_pdf(pdf_path, toc_path) -> Plan:
             _check_document(document)
             page_count = document.page_count
             existing = document.get_toc()
-            rows, preview = _read_toc(toc_path, page_count)
+            rows, preview, labels = _read_toc(toc_path, page_count)
         if _sha256(pdf_path) != original_hash:
             raise BookmarkError("预览期间 PDF 已被其他程序修改，请重新预览。")
-        return Plan(pdf_path, toc_path, page_count, rows, preview, existing, original_hash)
+        return Plan(pdf_path, toc_path, page_count, rows, preview, existing, original_hash, labels)
     except BookmarkError:
         raise
     except Exception as error:
@@ -276,9 +291,12 @@ def write_plan(plan: Plan, existing: str = "skip", *, backup: bool = True,
             raise BookmarkError("复制期间原 PDF 已发生变化，已停止写入。")
         with pymupdf.open(str(temporary)) as document:
             _check_document(document)
+            from bookmark_destinations import apply_extras, verify_extras
             document.set_toc(plan.rows)
+            apply_extras(document, plan.preview, plan.page_labels)
             document.save(str(temporary), incremental=True, encryption=pymupdf.PDF_ENCRYPT_KEEP, no_new_id=True)
         with pymupdf.open(str(temporary)) as verified:
+            verify_extras(verified, plan.preview, plan.page_labels)
             if (verified.is_repaired or verified.page_count != plan.page_count
                     or verified.get_toc() != plan.rows
                     or [page.xref for page in verified] != page_xrefs
