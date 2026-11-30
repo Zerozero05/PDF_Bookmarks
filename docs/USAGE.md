@@ -1,8 +1,14 @@
 # PDF_Bookmarks 完整使用说明
 
+## 多书后台识别与复核
+
+在「目录校对 → 书籍工作区」添加 PDF，使用 Ctrl 或 Shift 多选，也可按 Ctrl+A 全选。「任务设置」可批量指定识别方式、目录页范围与栏数。「开始所选」将书籍加入后台队列，双击已完成的书即可校对。
+
+本地识别可以自动查找目录页。AI 识别及 AI 复核需要按书指定实际 PDF 目录页，提交前显示服务、模型与发送页清单。复核默认读取同名 .toc.json，也可为一本书指定其他 JSON。已完成结果随书单保存，正式目录在校对后导出。关闭书单窗口时队列继续运行，退出程序后可手动重试。列表菜单可取消任务、移除所选或清空书单。
+
 <a name="chapter-workflow"></a>
 
-### 章节校准与书签定位（开发版）
+### 章节校准与书签定位（v2.1.0）
 
 | 想完成的操作 | 入口与用法 |
 | --- | --- |
@@ -12,13 +18,13 @@
 | 阅读器显示前言 i、ii 和正文 1、2 | 在「页面工具 → 定位 → 阅读器页标」填写前言与正文的实际起页。写入后会替换该书原有页标。选择「保留 PDF 自身页标」即可取消这次替换。 |
 | 检查视觉 API 是否适合复核目录 | 在「识别设置 → AI 服务」填写地址、视觉模型和密钥，点击「用示例图测试连接」。只发送内置示例图，是否保存设置由你决定。 |
 
-普通目录继续输出版本 1 的 JSON。带页内坐标、显式页标，或需要同时保存手工指定的实际页和印刷页时，开发版可输出版本 2。页内坐标是显示页上的 0–1 相对位置。v2.0.0 正式程序仅支持版本 1 的 JSON；新程序可读取两种。草稿里的改动先核对、保存，再由写入页写入 PDF。原件的备份与清理沿用写入页已有选项。
+普通目录继续输出版本 1 的 JSON。带页内坐标、显式页标，或需要同时保存手工指定的实际页和印刷页时，本版可输出版本 2。页内坐标是显示页上的 0–1 相对位置。v2.0.0 正式程序仅支持版本 1 的 JSON；新程序可读取两种。草稿里的改动先核对、保存，再由写入页写入 PDF。原件的备份与清理沿用写入页已有选项。
 
 借鉴了目录文本编辑、原页定位、分段纠偏及识别核验的交互思路。这些操作复用程序已有的 Tk、PyMuPDF 和视觉接口，扫描仍用本地 OCR。参考项目见 [pdf-toc-ocr](https://github.com/ennheng/pdf-toc-ocr)、[autoContents](https://github.com/NatsUIJM/autoContents)、[toc_forge](https://github.com/electroniccc/toc_forge)、[QuickOutline](https://github.com/ririv/QuickOutline)、[PDFPatcher](https://github.com/wmjordan/PDFPatcher) 和 [pdf-bookmark-tool](https://github.com/neulf/pdf-bookmark-tool)。
 
 ### 正式版操作指南
 
-本页适用于 v2.0.0。正式附件见 [GitHub Releases](https://github.com/Zerozero05/PDF_Bookmarks/releases)，两种 GUI 均支持共享专注、列宽记忆、右键操作及 F1 帮助。
+本页适用于 v2.1.0。正式附件见 [GitHub Releases](https://github.com/Zerozero05/PDF_Bookmarks/releases)，两种 GUI 均支持共享专注、列宽记忆、右键操作及 F1 帮助。
 
 写入页先选文件并预览。单本预览成功时，顶栏「文件队列」可展开勾选、文件来源和列表操作，再点一次回到宽幅预览。处理多本书时队列直接显示。
 
@@ -54,11 +60,11 @@ v1.2.1 修复滚动区域背景框遮挡内容的问题：拖入文件后的处�
 
 | 下载文件 | 打开方式 |
 | --- | --- |
-| [PDF_Bookmarks_v2.0.0_win_x64.exe](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v2.0.0/PDF_Bookmarks_v2.0.0_win_x64.exe) | 单文件版，直接运行；每次启动会临时解包运行库 |
-| [PDF_Bookmarks_v2.0.0_win_x64_portable.zip](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v2.0.0/PDF_Bookmarks_v2.0.0_win_x64_portable.zip) | 便携文件夹版，完整解压后运行 `PDF_Bookmarks\PDF_Bookmarks.exe` |
-| [PDF_Bookmarks_v2.0.0_win_x64_full.zip](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v2.0.0/PDF_Bookmarks_v2.0.0_win_x64_full.zip) | 完整包，含源码、CLI、说明和单文件 GUI；解压后运行 `PDF_Bookmarks\dist\PDF_Bookmarks.exe` |
+| [PDF_Bookmarks_v2.1.0_win_x64.exe](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v2.1.0/PDF_Bookmarks_v2.1.0_win_x64.exe) | 单文件版，直接运行；每次启动会临时解包运行库 |
+| [PDF_Bookmarks_v2.1.0_win_x64_portable.zip](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v2.1.0/PDF_Bookmarks_v2.1.0_win_x64_portable.zip) | 便携文件夹版，完整解压后运行 `PDF_Bookmarks\PDF_Bookmarks.exe` |
+| [PDF_Bookmarks_v2.1.0_win_x64_full.zip](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v2.1.0/PDF_Bookmarks_v2.1.0_win_x64_full.zip) | 完整包，含源码、CLI、说明和单文件 GUI；解压后运行 `PDF_Bookmarks\dist\PDF_Bookmarks.exe` |
 
-便携版须让 EXE、`_internal`、`package-manifest.json` 与其余文件保留在同一文件夹内；移动时移动整个 `PDF_Bookmarks` 文件夹。它省去每次启动的临时解包，功能与单文件版相同，不承诺每页 OCR 或 PDF 写入提速。完整 Windows ZIP 中的 GUI 仍是单文件版，与便携 ZIP 不同。下载文件使用 `SHA256SUMS.txt` 校验；便携 ZIP 另附 `PDF_Bookmarks_v2.0.0_win_x64_portable.zip.sha256`。`update-manifest.json` 供程序检查更新使用。原设置路径保持不变；历史 v1.4.1 的 ZIP 内部名称仍为 `ZoteroPDFBookmarks`。
+便携版须让 EXE、`_internal`、`package-manifest.json` 与其余文件保留在同一文件夹内；移动时移动整个 `PDF_Bookmarks` 文件夹。它省去每次启动的临时解包，功能与单文件版相同，不承诺每页 OCR 或 PDF 写入提速。完整 Windows ZIP 中的 GUI 仍是单文件版，与便携 ZIP 不同。下载文件使用 `SHA256SUMS.txt` 校验；便携 ZIP 另附 `PDF_Bookmarks_v2.1.0_win_x64_portable.zip.sha256`。`update-manifest.json` 供程序检查更新使用。原设置路径保持不变；历史 v1.4.1 的 ZIP 内部名称仍为 `ZoteroPDFBookmarks`。
 
 1. 从发布页下载所选程序，按上表打开。程序面向 Windows 10/11 x64。
 2. 找到需要添加或更新书签的 PDF，关闭这本 PDF 的阅读窗口。
@@ -447,7 +453,7 @@ v1.9.0 当时采用“文件 / 编辑 / 视图 / 帮助”四菜单；当前本�
 
 ## 命令行
 
-源码入口：`launch_cli.cmd`；本地构建或完整包中的可执行入口：`dist\PDF_Bookmarks_CLI.exe`；发布页单独下载的 CLI 文件名为 `PDF_Bookmarks_v2.0.0_win_x64_cli.exe`。下面的命令在项目文件夹中运行，也可把 `launch_cli.cmd` 替换为所用 CLI 的实际路径。
+源码入口：`launch_cli.cmd`；本地构建或完整包中的可执行入口：`dist\PDF_Bookmarks_CLI.exe`；发布页单独下载的 CLI 文件名为 `PDF_Bookmarks_v2.1.0_win_x64_cli.exe`。下面的命令在项目文件夹中运行，也可把 `launch_cli.cmd` 替换为所用 CLI 的实际路径。
 
 ```powershell
 # 预览同名目录文件
