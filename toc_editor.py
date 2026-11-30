@@ -1717,6 +1717,8 @@ class TocEditor:
 
     def _set_busy(self, value):
         self.busy = value
+        if not value:
+            self._active_action = None
         for control in self._controls:
             control.configure(state="disabled" if value else "readonly" if isinstance(control, ttk.Combobox) else "normal")
         self._update_review_actions()
@@ -1887,10 +1889,11 @@ class TocEditor:
                 if action == "progress":
                     self.status.set(value)
                     continue
+                completed_action = self._active_action
                 self._set_busy(False)
                 if action == "error":
                     self.status.set(value)
-                    if self._active_action == "saved":
+                    if completed_action == "saved":
                         self._set_save_problem(value)
                     if not self.cancel.is_set():
                         self._error(value)
