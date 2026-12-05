@@ -283,6 +283,7 @@ class WorkspaceTabTests(unittest.TestCase):
         self.assertTrue(self.main.closed)
 
     def test_paced_drag_updates_the_document_before_mouse_release(self):
+        self.root.maxsize(2000, 1400)
         self.root.geometry("1050x780+80+60")
         self.root.deiconify()
         self.spin(lambda: self.main.workspace_tabs.winfo_width() == 1050)
@@ -1025,6 +1026,7 @@ class WorkspaceTabTests(unittest.TestCase):
         self.assertIs(editor.draft, draft)
 
     def test_resize_book_shelf_previews_edge_then_commits_and_remembers(self):
+        self.root.maxsize(2000, 1400)
         self.root.geometry("1100x760+80+60")
         self.root.deiconify()
         self.editor()
