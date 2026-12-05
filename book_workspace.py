@@ -1,20 +1,29 @@
 """Persistent multi-book recognition workspace. Workers never write source documents."""
-from collections import defaultdict
 from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
 from time import monotonic
 
-from editor_session import snapshot_state
-from session_cache import pdf_identity
-from toc_generation import Draft, generate_toc, load_draft
+from session_cache import document_path, pdf_identity
 
 LOCAL, VISION, REVIEW = "本地识别", "AI 识别", "AI 复核 JSON"
+EMBEDDED_REFERENCE = "pdf-embedded-outline"
+
+
+def review_json_path(book):
+    default = document_path(book["pdf"]).with_suffix(".toc.json")
+    path = document_path(book["toc"]) if book.get("toc") else default
+    if path.is_file():
+        return path
+    if path != default:
+        raise ValueError("指定的目录 JSON 无法访问，请检查文件位置。")
+    return None
 
 
 def connect(path):
     db = sqlite3.connect(path, timeout=3)
+    db.execute('PRAGMA foreign_keys=ON')
     db.row_factory = sqlite3.Row
     return db
 
@@ -25,79 +34,265 @@ def initialize(path):
         db.execute("""CREATE TABLE IF NOT EXISTS books (
             id INTEGER PRIMARY KEY AUTOINCREMENT, pdf TEXT UNIQUE COLLATE NOCASE, mode TEXT, first INTEGER,
             last INTEGER, layout TEXT, toc TEXT, status TEXT, token TEXT, result TEXT)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS book_steps (
+            book_id INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+            review TEXT NOT NULL DEFAULT '', writing TEXT NOT NULL DEFAULT '')""")
         db.execute("CREATE TABLE IF NOT EXISTS preferences (name TEXT PRIMARY KEY, value TEXT)")
+        from ai_checkpoints import initialize as initialize_pages
+        initialize_pages(db)
+        _normalize_book_paths(db)
 
 
-def attach_sources(original, rows):
-    """Match only unique evidence on both sides. Remaining rows need manual comparison."""
-    for key in (lambda e: (e.title.strip(), e.printed_page), lambda e: e.printed_page):
-        left, right = defaultdict(list), defaultdict(list)
-        for entry in original:
-            left[key(entry)].append(entry)
-        for entry in rows:
-            right[key(entry)].append(entry)
-        for value, items in left.items():
-            matches = right.get(value, [])
-            if value is None or len(items) != 1 or len(matches) != 1:
-                continue
-            entry, source = items[0], matches[0]
-            if entry.source_page is None:
-                entry.source_page, entry.source_rect = source.source_page, source.source_rect
+def _normalize_book_paths(db):
+    """Reconcile legacy spellings in one transaction without reading large recognition results."""
+    marker = "normalized_book_paths_v1"
+    if db.execute("SELECT 1 FROM preferences WHERE name=?", (marker,)).fetchone():
+        return
+    db.execute("BEGIN IMMEDIATE")
+    aliases = {}
+    for row in db.execute("SELECT id,pdf FROM books ORDER BY id"):
+        normalized = document_path(row["pdf"])
+        if str(normalized) != row["pdf"]:
+            aliases.setdefault(normalized, []).append(row["id"])
+    complete = True
+    for path, ids in aliases.items():
+        existing = db.execute("SELECT id FROM books WHERE pdf=?", (str(path),)).fetchone()
+        if existing and existing[0] not in ids:
+            ids.append(existing[0])
+        if not _merge_book_paths(db, path, ids):
+            complete = False
+    if complete:
+        db.execute("INSERT OR REPLACE INTO preferences VALUES(?, '1')", (marker,))
 
 
-def recognize(book, credentials, cancel, progress):
-    pdf = Path(book["pdf"])
+def _merge_book_paths(db, path, ids):
+    if len(ids) == 1:
+        db.execute("UPDATE books SET pdf=? WHERE id=?", (str(path), ids[0]))
+        return True
+    books = [db.execute("""SELECT b.id,b.pdf,b.toc,b.mode,b.first,b.last,b.layout,b.status,b.token,
+                  b.result IS NOT NULL AS has_result, s.review, s.writing,
+                  (EXISTS(SELECT 1 FROM ai_requests WHERE book_id=b.id) OR
+                   EXISTS(SELECT 1 FROM ai_pages WHERE book_id=b.id)) AS has_receipts
+                  FROM books b LEFT JOIN book_steps s ON s.book_id=b.id WHERE b.id=?""",
+                        (i,)).fetchone() for i in sorted(ids)]
+    default_toc = path.with_suffix(".toc.json")
+    explicit = {document_path(b["toc"]) for b in books if b["toc"]} - {default_toc}
+    results = [b for b in books if b["has_result"]]
+    receipts = [b for b in books if b["has_receipts"]]
+    configured = [b for b in books if b["first"] or b["last"] or b["mode"] != LOCAL or b["layout"] != "auto"]
+    options = {(b["mode"], b["first"], b["last"], b["layout"]) for b in configured}
+    if any(b["token"] for b in books) or max(map(len, (explicit, results, receipts, options))) > 1:
+        # Both entries have independent work. Keep each ID and its associations accessible.
+        if not any(Path(b["pdf"]) == path for b in books):
+            db.execute("UPDATE books SET pdf=? WHERE id=?", (str(path), books[0]["id"]))
+        return False
+    keep = (results or receipts or configured or books)[0]
+    target = keep["id"]
+    for stage, priority in (("review", ("已校对", "校对中", "待校对")),
+                            ("writing", ("已写入", "写入失败", "已跳过", "已预览"))):
+        values = [b[stage] for b in books if b[stage]]
+        if values:
+            value = next((s for s in priority if s in values), values[-1])
+            db.execute(f"""INSERT INTO book_steps(book_id,{stage}) VALUES(?,?)
+                       ON CONFLICT(book_id) DO UPDATE SET {stage}=excluded.{stage}""", (target, value))
+    for b in receipts:
+        if b["id"] != target:
+            for table in ("ai_requests", "ai_pages"):
+                db.execute(f"UPDATE {table} SET book_id=? WHERE book_id=?", (target, b["id"]))
+    for b in books:
+        if b["id"] != target:
+            db.execute("UPDATE preferences SET value=? WHERE name='selection' AND value=?",
+                       (str(target), str(b["id"])))
+            db.execute("DELETE FROM books WHERE id=?", (b["id"],))
+    task = (configured or [keep])[0]
+    status = keep["status"] if keep["status"] != "待处理" else next(
+        (b["status"] for b in reversed(books) if b["status"] != "待处理"), "待处理")
+    db.execute("UPDATE books SET pdf=?,toc=?,mode=?,first=?,last=?,layout=?,status=? WHERE id=?",
+               (str(path), str(next(iter(explicit), default_toc)), task["mode"], task["first"], task["last"],
+                task["layout"], status, target))
+    return True
+
+
+class BookRegistry:
+    """One durable book identity per PDF. Task results stay in the original v2.1 table."""
+
+    def __init__(self, path):
+        self.path = path
+        self._db = None
+
+    @property
+    def db(self):
+        if self._db is None:
+            initialize(self.path)
+            self._db = connect(self.path)
+        return self._db
+
+    def add(self, pairs, layout, *, current_id=None):
+        """An absent JSON is implicit. Only a supplied JSON replaces a book's saved association."""
+        ids = []
+        with self.db as db:
+            for pdf, toc in pairs:
+                pdf = document_path(pdf)
+                if pdf.suffix.lower() != ".pdf" or not pdf.is_file():
+                    continue
+                explicit = document_path(toc) if toc else None
+                if explicit and (explicit.suffix.lower() != ".json" or not explicit.is_file()):
+                    explicit = None
+                if current_id is not None and self.id_for(pdf, current_id) == current_id and current_id >= 0:
+                    if explicit:
+                        db.execute("UPDATE books SET toc=? WHERE id=? AND toc IS NOT ?",
+                                   (str(explicit), current_id, str(explicit)))
+                    ids.append(current_id)
+                    continue
+                db.execute("""INSERT INTO books(pdf, mode, layout, toc, status) VALUES(?,?,?,?,?)
+                    ON CONFLICT(pdf) DO UPDATE SET toc=excluded.toc
+                    WHERE ? AND books.toc IS NOT excluded.toc""",
+                    (str(pdf), LOCAL, layout, str(explicit or pdf.with_suffix(".toc.json")), "待处理", bool(explicit)))
+                ids.append(db.execute("SELECT id FROM books WHERE pdf=?", (str(pdf),)).fetchone()[0])
+        return ids
+
+    def id_for(self, pdf, expected=None):
+        path = document_path(pdf)
+        if expected is None:
+            row = self.db.execute("SELECT id FROM books WHERE pdf=?", (str(path),)).fetchone()
+            return row[0] if row else -1
+        row = self.db.execute("SELECT pdf FROM books WHERE id=?", (expected,)).fetchone()
+        return expected if row and document_path(row[0]) == path else -1
+
+    def mark(self, pdf, *, review=None, writing=None, book_id=None):
+        """Completion events can update an existing row, never recreate a removed book."""
+        with self.db as db:
+            db.execute("""INSERT INTO book_steps(book_id, review, writing)
+                SELECT id, coalesce(?, ''), coalesce(?, '') FROM books WHERE id=?
+                ON CONFLICT(book_id) DO UPDATE SET
+                    review=coalesce(?, book_steps.review), writing=coalesce(?, book_steps.writing)
+                WHERE review IS NOT coalesce(?, review) OR writing IS NOT coalesce(?, writing)""",
+                (review, writing, self.id_for(pdf, book_id), review, writing, review, writing))
+
+    def previewed(self, outcomes):
+        with self.db as db:
+            db.executemany("""INSERT INTO book_steps(book_id, writing)
+                SELECT id, ? FROM books WHERE pdf=? ON CONFLICT(book_id) DO UPDATE SET writing=excluded.writing
+                WHERE book_steps.writing NOT IN ('已写入', '写入失败', '已跳过') AND book_steps.writing IS NOT excluded.writing""",
+                ((state, str(document_path(pdf))) for state, pdf in outcomes))
+
+    def close(self):
+        if self._db is not None:
+            self._db.close()
+            self._db = None
+
+
+def recognize(book, credentials, cancel, progress, *, current_draft=None):
+    from editor_session import restore_state, snapshot_state
+    from toc_generation import Draft, generate_toc, load_draft, load_embedded_draft
+
+    book = dict(book)
+    pdf = document_path(book["pdf"])
     identity = pdf_identity(pdf)
     pages = []
     toc_identity = None
-    if book["mode"] == LOCAL:
+    mode = book["mode"]
+    partial = False
+    if mode == LOCAL:
         draft = generate_toc(pdf, toc_start=book["first"], toc_end=book["last"],
+                             prefer_existing=bool(book.get("prefer_existing") and not book["first"]),
                              column_mode=book["layout"], cancel=cancel, progress=progress)
     else:
         import pymupdf
+        from ai_checkpoints import draft_identity, open_receipts, signature
+        from outline_ai import (OutlineContext, known_source_pages, locate_targets, order_page,
+                                page_groups, resolve_levels, selected_pages)
         from source_preview import render_source_crop
         from vision_review import read_region, region_draft
-        first, last = book["first"], book["last"]
+
+        original = reference = None
+        if mode == REVIEW:
+            if current_draft is not None:
+                original = current_draft
+            elif book.get("review_state") is not None:
+                original, _, _ = restore_state(book["review_state"])
+            else:
+                toc = review_json_path(book)
+                if toc:
+                    book["toc"] = str(toc)
+                    reference = toc_identity = pdf_identity(toc)
+                    original = load_draft(pdf, toc, trust_imported=False)
+                else:
+                    original = load_embedded_draft(pdf, cancel=cancel)
+                    if original is None:
+                        raise ValueError("PDF 没有内嵌书签，请载入校对草稿或选择已有目录 JSON。")
+                    reference = EMBEDDED_REFERENCE
+        elif mode != VISION:
+            raise ValueError("不支持的书籍识别任务。")
+
         with pymupdf.open(pdf) as doc:
             count = doc.page_count
-            if not first or not last or not 1 <= first <= last <= count:
-                raise ValueError("请在任务设置中填写本书实际目录 PDF 页范围。")
-            labels = bool(doc.get_page_labels())
-        if book["mode"] == REVIEW:
-            toc_identity = pdf_identity(book["toc"])
-            original = load_draft(pdf, book["toc"])
-        rows = []
-        for page in range(first, last + 1):
-            if cancel.is_set() or pdf_identity(pdf) != identity:
-                raise ValueError("任务已停止或 PDF 已变化。")
-            progress(f"识别目录页 {page} / {last}")
+            if original is not None and (document_path(original.pdf_path) != pdf or original.page_count != count):
+                raise ValueError("校对草稿与所选 PDF 的身份或页数不符。")
+            numbers = selected_pages(book, original, count)
+            known = known_source_pages(original)
+            partial = mode == REVIEW and (book.get("partial_review", False) or not known or bool(known.difference(numbers)))
+            groups = page_groups(numbers, known, partial)
+            context = OutlineContext(original, book.get("numbering"))
             rect = (0, 0, 1, 1)
-            png = render_source_crop(pdf, page, rect, max_width=1800, max_height=1800, exact=True)
-            result = read_region(*credentials, png, book["layout"], cancel)
-            part = region_draft(result, pdf, count, page, rect)
-            rows.extend(part.entries)
-            if book["mode"] == REVIEW:
-                pages.append(snapshot_state(part))
-        if not rows:
-            raise ValueError("所选页未读到目录，请检查页码范围。")
-        if book["mode"] == REVIEW:
-            draft = original
-            attach_sources(draft.entries, rows)
-            draft.toc_pages = list(range(first, last + 1))
-        else:
-            draft = Draft(pdf, count, rows, list(range(first, last + 1)), None,
-                          "AI 目录识别", ["请核对标题、层级和目标页。"], [e.title for e in rows])
-            if labels:
-                with pymupdf.open(pdf) as doc:
-                    for entry in rows:
-                        if entry.printed_page:
-                            found = doc.get_page_numbers(str(entry.printed_page))
-                            if len(found) == 1:
-                                entry.pdf_page = found[0] + 1
+            parts = []
+            rows = []
+            reference = reference or draft_identity(original)
+            key = signature(book, identity, credentials[:2], numbers, reference)
+            legacy = signature(book, identity, credentials[:2], numbers, reference, legacy=True)
+            with open_receipts(book, key, numbers, legacy=legacy) as (receipts, done):
+                def check_request():
+                    if (cancel.is_set() or pdf_identity(pdf) != identity or
+                            toc_identity and pdf_identity(book["toc"]) != toc_identity):
+                        raise ValueError("任务已停止或源文件已变化。")
+                    if receipts:
+                        receipts.check_book()
+                for n, page in enumerate(numbers, start=1):
+                    check_request()
+                    if n > 1 and groups[page] != groups[numbers[n - 2]]:
+                        context.headings.clear()
+                    if n <= done:
+                        progress(f"恢复已完成的目录原页 {page}（{n}/{len(numbers)}）")
+                        result = receipts.read(page)
+                    else:
+                        if not credentials[2]:
+                            raise ValueError("仍有目录页需要发送，请填写 API Key 后重试。")
+                        progress(f"识别目录原页 {page}（{n}/{len(numbers)}）")
+                        png = render_source_crop(pdf, page, rect, max_width=1800, max_height=1800, exact=True)
+                        check_request()
+                        result = read_region(*credentials, png, book["layout"], cancel, context.for_page(page))
+                    part = region_draft(result, pdf, count, page, rect)
+                    order_page(part, book["layout"])
+                    if receipts and n > done:
+                        receipts.save(page, result)
+                    parts.append(part)
+                    rows.extend(part.entries)
+                    context.advance(part.entries)
+            if not rows and original is None:
+                raise ValueError("所选页未读到目录，请检查页码范围。")
+            run = []
+            for i, part in enumerate(parts):
+                run.extend(part.entries)
+                if i + 1 == len(parts) or groups[numbers[i + 1]] != groups[numbers[i]]:
+                    resolve_levels(run, book["layout"], partial=original is not None)
+                    run = []
+            directory = sorted(known.union(numbers))
+            candidates = Draft(pdf, count, rows, directory, None, "AI 目录识别",
+                               ["请核对标题、层级和目标页。"], [e.title for e in rows])
+            if cancel.is_set():
+                raise ValueError("已取消。")
+            progress("在本地核对目录条目的正文目标页……")
+            locate_targets(candidates, doc, original, cancel)
+            draft = candidates if original is None else original
+            if original is not None:
+                pages = [snapshot_state(part) for part in parts]
+
+    if cancel.is_set():
+        raise ValueError("已取消。")
     if pdf_identity(pdf) != identity or toc_identity and toc_identity != pdf_identity(book["toc"]):
         raise ValueError("源文件已变化，请重新识别。")
     return {"identity": identity, "toc_identity": toc_identity, "draft": snapshot_state(draft),
-            "pages": pages, "toc": book["toc"] if toc_identity else ""}
+            "pages": pages, "partial_review": partial, "toc": book["toc"] if toc_identity else ""}
 
 
 class JobCancellation:
@@ -125,12 +320,14 @@ def worker(path, book, token, credentials, cancel=None):
             with db:
                 db.execute("UPDATE books SET status=? WHERE id=? AND token=?", (status, book["id"], token))
         try:
-            result = recognize(book, credentials, cancel, update)
+            result = recognize(dict(book, checkpoint_db=str(path), worker_token=token), credentials, cancel, update)
             if cancel.is_set():
                 update("已取消")
             else:
                 with db:
-                    db.execute("UPDATE books SET status='待校对',result=? WHERE id=? AND token=?",
+                    db.execute("UPDATE books SET status='待校对',result=?,token=NULL WHERE id=? AND token=?",
                                (json.dumps(result, ensure_ascii=False), book["id"], token))
         except Exception as error:
-            update("已取消" if cancel.is_set() else f"失败：{error}")
+            with db:
+                db.execute("UPDATE books SET status=?,token=NULL WHERE id=? AND token=?",
+                           ("已取消" if cancel.is_set() else f"失败：{error}", book["id"], token))

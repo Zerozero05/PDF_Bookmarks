@@ -120,7 +120,7 @@ class EditorCommandShortcutTests(unittest.TestCase):
         self.key('<Control-g>')
         self.assertIs(self.editor.window.focus_get(), self.editor.search_entry)
         self.editor.shortcut_profile.set_key('move_down', 'Ctrl+Shift+M')
-        self.assertEqual(self.editor.context_menu.entrycget('下移', 'accelerator'), 'Ctrl+Shift+M')
+        self.assertEqual(self.editor.context_edit_menu.entrycget('下移', 'accelerator'), 'Ctrl+Shift+M')
 
     def test_close_releases_every_dynamic_root_and_tree_callback(self):
         self.editor.shortcut_profile.set_key('find', 'Ctrl+G')

@@ -75,7 +75,9 @@ class HelpDialogTests(unittest.TestCase):
         instructions = dialog.usage.get("1.0", "end-1c")
         rows = [dialog.shortcuts.item(iid, "values") for iid in dialog.shortcuts.get_children()]
         self.assertEqual(len(dialog.tabs.tabs()), 2)
-        self.assertIn("Ctrl+S 只暂存校对草稿", instructions)
+        self.assertIn("Ctrl+S 暂存草稿", instructions)
+        self.assertIn("点「保存 JSON」", instructions)
+        self.assertIn("校对习惯」开启逐项确认", instructions)
         self.assertTrue(any("Enter" == row[1] and "确认" in row[2] for row in rows))
         self.assertTrue(any("Delete" == row[1] and "保留磁盘文件" in row[2] for row in rows))
         self.assertEqual(str(dialog.usage.cget("state")), "disabled")

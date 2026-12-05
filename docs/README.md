@@ -6,7 +6,7 @@
 | --- | --- |
 | 下载程序并写入第一本 PDF | [下载正式版](https://github.com/Zerozero05/PDF_Bookmarks/releases/latest) · [快速使用](../README.md#快速使用) |
 | 识别双栏目录、选择编号、确认目标页 | [从 PDF 生成目录与校对](USAGE.md#从-pdf-生成目录与校对) |
-| 配置视觉 API，复核一段扫描文字 | [AI 复核步骤](USAGE.md#vision-review) |
+| 配置视觉 API，生成或校对目录 | [AI 设置与使用](USAGE.md#vision-review) |
 | 准备自己的目录 JSON | [格式说明](USAGE.md#准备目录文件) · [固定偏移示例](../examples/toc.json) · [分段映射示例](../examples/toc.segmented.json) |
 | 自动更新或查看本版变化 | [更新与恢复](AUTO_UPDATE.md) · [本版发行说明](RELEASE_NOTES.md) · [历次更新](../CHANGELOG.md) |
 

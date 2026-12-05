@@ -24,7 +24,7 @@ PALETTES = {
         "pending": "#69430e", "context": "#43504d", "error": "#76384e", "success": "#31503b",
         "masthead": "#f7f7f4", "masthead_text": "#223335", "masthead_hint": "#3b4544",
         "document_bar": "#e0e8f4", "document_text": "#25344c",
-        "paper_surround": "#d9dee3", "chapter": "#f2ede3",
+        "paper_surround": "#d9dee3", "chapter": "#f7f6f1",
         "write_end": "#abbfe4", "write_ink": "#2e4971",
         "review_bar": "#f3e6d9", "review_end": "#e2bfae", "review_ink": "#6b3e2f",
     },
@@ -37,7 +37,7 @@ PALETTES = {
         "pending": "#ebcb94", "context": "#cbd2cf", "error": "#eeadbf", "success": "#b6d7b5",
         "masthead": "#282f32", "masthead_text": "#edf1ee", "masthead_hint": "#c5cccd",
         "document_bar": "#303c50", "document_text": "#f2f1f1",
-        "paper_surround": "#242a33", "chapter": "#383639",
+        "paper_surround": "#242a33", "chapter": "#2b3139",
         "write_end": "#4c6187", "write_ink": "#bbcff2",
         "review_bar": "#403437", "review_end": "#694c4e", "review_ink": "#f2c6b5",
     },
@@ -50,7 +50,7 @@ PALETTES = {
         "pending": "#573b13", "context": "#384337", "error": "#59243b", "success": "#1f3d26",
         "masthead": "#dce0d1", "masthead_text": "#253331", "masthead_hint": "#303d36",
         "document_bar": "#d2ded4", "document_text": "#26392f",
-        "paper_surround": "#bfc6bc", "chapter": "#e1dac8",
+        "paper_surround": "#bfc6bc", "chapter": "#dce1d2",
         "write_end": "#a9c5b6", "write_ink": "#28493e",
         "review_bar": "#e2d7bf", "review_end": "#cbb08b", "review_ink": "#543d26",
     },
@@ -127,6 +127,7 @@ def _settings(palette, rowheight, scale=100):
                                                "background": p["surface"]}},
         "PaneHeading.TLabel": {"configure": {"font": "PdfPaneTitle", "foreground": p["foreground"]}},
         "PaperDetail.TLabel": {"configure": {"background": p["surface"], "foreground": p["muted"]}},
+        "PaperError.TLabel": {"configure": {"background": p["surface"], "foreground": p["error"]}},
         "ReaderHint.TLabel": {"configure": {"background": p["paper_surround"], "foreground": p["muted"]}},
         "TSeparator": {"configure": {"background": p["border"]}},
         "TLabel": {"configure": {"font": "PdfBody", "background": p["background"], "foreground": p["foreground"]},
@@ -222,6 +223,7 @@ def _settings(palette, rowheight, scale=100):
                     **{edge: [("focus", p["accent"])] for edge in ("bordercolor", "lightcolor", "darkcolor")}},
         },
         "Review.Treeview": {"configure": {"rowheight": rowheight}},
+        "BookList.Treeview": {"configure": {"rowheight": 2 * rowheight - round(4 * scale / 100)}},
         "Treeview.Heading": {"configure": {"padding": (6, 4), "relief": "flat", "borderwidth": 0,
                                             "font": "PdfOutlineTitle", "background": p["heading"], "foreground": p["foreground"]},
                              "map": {"background": [("active", p["hover"])]}},
@@ -777,6 +779,9 @@ def _refresh_combobox_popdown(widget, palette):
         pending.extend(widget.tk.splitlist(widget.tk.call("winfo", "children", path)))
 
 
+WINDOWS_DARK_MENU = "#526074"  # Native submenu arrows are black even on themed menus.
+
+
 def menu_colors(widget, palette):
     """Keep Windows native menu text legible, including Tk's disabled emboss.
 
@@ -786,12 +791,29 @@ def menu_colors(widget, palette):
     and continue to use the application palette.
     """
     if widget.tk.call("tk", "windowingsystem") == "win32":
+        if palette["surface"] == PALETTES["dark"]["surface"] and getattr(widget, "_pdf_command_menu", False):
+            last = widget.index("end")
+            if last is not None and all(widget.type(i) in ("separator", "tearoff")
+                    or str(widget.entrycget(i, "state")) != "disabled" for i in range(last + 1)):
+                return {"background": WINDOWS_DARK_MENU, "foreground": palette["foreground"],
+                        "activebackground": palette["action"], "activeforeground": palette["action_foreground"],
+                        "disabledforeground": palette["disabled"], "selectcolor": palette["foreground"]}
         return {"background": "SystemMenu", "foreground": "SystemMenuText",
                 "activebackground": "SystemHighlight", "activeforeground": "SystemHighlightText",
                 "disabledforeground": "SystemGrayText", "selectcolor": "SystemMenuText"}
     return {"background": palette["surface"], "foreground": palette["foreground"],
             "activebackground": palette["selected_background"], "activeforeground": palette["selected_foreground"],
             "disabledforeground": palette["disabled"], "selectcolor": palette["foreground"]}
+
+
+def refresh_command_menu(menu, palette=None):
+    if palette is None:
+        palette = PALETTES.get(ttk.Style(menu).theme_use().removeprefix("pdf_"))
+    if palette is not None:
+        colors = menu_colors(menu, palette)
+        if getattr(menu, "_pdf_menu_colors", None) != colors:
+            menu.configure(**colors)
+            menu._pdf_menu_colors = colors
 
 
 def refresh_theme_widgets(widget):
@@ -818,12 +840,7 @@ def refresh_theme_widgets(widget):
                               inactiveselectbackground=palette["selected_background"],
                               highlightbackground=palette["border"], highlightcolor=palette["accent"])
         elif isinstance(current, tk.Menu):
-            # Windows uses the same system color names in all three themes.
-            # Reconfiguring every native cascade rebuilds menus during repaint.
-            if not getattr(current, "_pdf_system_menu_colors", False):
-                colors = menu_colors(current, palette)
-                current.configure(**colors)
-                current._pdf_system_menu_colors = colors["background"] == "SystemMenu"
+            refresh_command_menu(current, palette)
         elif isinstance(current, ttk.Treeview):
             current.tag_configure("pending", foreground=palette["pending"])
             current.tag_configure("file_error", foreground=palette["error"])
@@ -993,6 +1010,7 @@ class _Tooltip:
 
     def __init__(self, widget, text, delay):
         self.widget, self.text, self.delay = widget, text, delay
+        self.anchor = None
         self.pending = self.tip = None
         self.bindings = []
         for event in ("<Enter>", "<FocusIn>"):
@@ -1009,7 +1027,7 @@ class _Tooltip:
     def _show(self):
         self.pending = None
         widget = self.widget
-        if widget is None or not widget.winfo_ismapped():
+        if widget is None or not self.text or not widget.winfo_ismapped():
             return
         owner = widget.winfo_toplevel()
         self.tip = tip = tk.Toplevel(owner, takefocus=False)
@@ -1025,13 +1043,21 @@ class _Tooltip:
                             borderwidth=0, relief="flat", highlightthickness=1,
                             highlightbackground=palette["border"], highlightcolor=palette["border"])
         label.pack()
-        x = max(owner.winfo_rootx() + 4, min(widget.winfo_rootx(),
+        left, top, _, height = self.anchor or (0, 0, widget.winfo_width(), widget.winfo_height())
+        x = max(owner.winfo_rootx() + 4, min(widget.winfo_rootx() + left,
                 owner.winfo_rootx() + owner.winfo_width() - label.winfo_reqwidth() - 4))
-        y = widget.winfo_rooty() + widget.winfo_height() + 5
+        y = widget.winfo_rooty() + top + height + 5
         if y + label.winfo_reqheight() > owner.winfo_rooty() + owner.winfo_height():
-            y = widget.winfo_rooty() - label.winfo_reqheight() - 5
+            y = max(owner.winfo_rooty(), widget.winfo_rooty() + top - label.winfo_reqheight() - 5)
         tip.geometry(f"{x:+}{y:+}")
         tip.deiconify()
+
+    def at_cell(self, text, box):
+        if (self.text, self.anchor) != (text, box):
+            self.text, self.anchor = text, box
+            self._hide()
+        if text and self.pending is None and self.tip is None:
+            self._schedule()
 
     def _hide(self, _event=None):
         if self.pending is not None:

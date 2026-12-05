@@ -1,14 +1,40 @@
 # 界面设计与兼容约定
 
+目录表默认把空间留给标题、印刷页和实际页。按疑点跳转时，目标仍在筛选结果内就保留筛选。需要逐项确认时才显示整列校对标记和进度线。此处借鉴 GitHub 对审阅进度的独立记录，以及 VS Code 在文档内跳到问题位置的做法。[GitHub 审阅](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/reviewing-proposed-changes-in-a-pull-request) · [VS Code 问题导航](https://code.visualstudio.com/docs/reference/default-keybindings)
+
+底部把「保存 JSON」做成直接动作，箭头收纳另存和位置选项。原地写入前展示实际书名、数量和替换策略。可就地修正的错误留在编辑现场，减少切断操作的弹窗。[Microsoft 拆分按钮](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/buttons) · [Microsoft 确认提示](https://learn.microsoft.com/en-us/windows/win32/uxguide/mess-confirm)
+
+批量页和工作台共享同一个窗口。切页时隐藏工具栏收到的尺寸可能来回变化。工具栏在重新显示时按实际宽度安排分组，编辑区和提示文字也在可见时更新尺寸。
+
+书单顶部显示标题和数量，下一行提供添加与管理。底部只有随选择变化的主要操作。完整路径和任务细节按需展开，列表装得下时把滚动条的位置留给书名。工作台将默认值收进识别设置，调节单本书时再展开规则。[Apple 侧栏](https://developer.apple.com/design/human-interface-guidelines/sidebars) · [Fluent 2 工具栏](https://fluent2.microsoft.design/components/web/react/core/toolbar/usage)
+
+AI 对照在 PDF 原页下方默认显示一条差异。标题相同时只显示一次，仅列变化的层级或页码。「清单」按需展开，保留跳选、多选与批量操作。采纳后转到下一项，结束时只留结果提示。筛选采用 VS Code 差异编辑器收起相同内容的思路。结果反馈靠近操作位置。[Word 逐项接受修订](https://support.microsoft.com/en-us/word/accept-or-reject-tracked-changes-in-word) · [VS Code 差异编辑器配置](https://github.com/microsoft/vscode/blob/main/src/vs/editor/common/config/editorConfigurationSchema.ts) · [Ant Design 轻量操作](https://ant.design/docs/spec/lightweight/) · [小红书设计指南「清晰」](https://miniapp.xiaohongshu.com/doc/DC772457)
+
+窄窗将次要操作收入短菜单。页码和前后翻页排成一组，输入页码时直接使用右边的「前往」，固定按钮宽度。这两处沿用原生主题和键盘操作，复用已显示的 PDF 页和本次识别结果。[Apple 工具栏指南](https://developer.apple.com/design/human-interface-guidelines/toolbars) · [Windows 命令栏](https://learn.microsoft.com/en-us/windows/apps/design/controls/command-bar)
+
+工作台根据当前书显示生成、校对或继续对照。范围选择放在发送清单中，列出实际涉及的目录页。书单管理、目录编辑和页面工具各用一级分组，保留原有快捷键。[Fluent 2 菜单](https://fluent2.microsoft.design/components/web/react/core/menu/usage)
+
+书单借鉴用户给出的侧栏示例，在相邻单选行之间移动细短线。多选沿用系统高亮，滚动时标记直接跟随行位置。拖动内侧边缘时只更新分隔线，松手后一次调整 PDF 区域。鼠标双击或分隔线获得键盘焦点后按 Home 可恢复自动宽度。
+
+窄侧栏每本书占两行，书名和状态各用整行。空间充足时恢复带标题的双列表格。切换宽度或字号只改变树控件的显示列，保留所选书籍和滚动位置。打开侧栏时标题下的短线在固定位置伸展，合上即停止，系统选择减少动态效果时直接显示终态。
+
 2.0 将三个命令菜单与工作页导航排在一行，中间以短分隔线区分。菜单沿用系统弹出列表与禁用状态。折叠控件在标签左侧用向右、向下的箭头标记状态，打开菜单的箭头位于右侧。标题栏图钉带动作文字，最小化、最大化及关闭由 Windows 绘制。菜单分组与状态参考 [Fluent 2 菜单](https://fluent2.microsoft.design/components/web/react/core/menu/usage)，展开方向参考 [Apple 折叠控件](https://developer.apple.com/design/human-interface-guidelines/disclosure-controls)，系统窗口操作参考 [Windows 标题栏](https://learn.microsoft.com/en-us/windows/apps/develop/title-bar)。
 
-更新于 2026-11-29。本页记录 2.0 的配色和交互、v1.13.0 的界面与连续校对改版，以及 v1.12.0 的校对辅助。验证范围见[验证记录](../VALIDATION.md)。
+更新于 2026-12-04。本页记录工作台的校对与输出流程、2.0 的配色和交互，以及历史版本的校对辅助。验证范围见[验证记录](../VALIDATION.md)。
 
 ## 2.0 工作区与校对流程
 
+书单占用一侧时，正文按实际宽度排版。保存与写入留在可见页底，窄表优先给标题让出空间，较次要的可信信息可通过行提示读取。预览与识别工具按按钮实际宽度换行。夜间章标题用字重突出，选中行保留底色。夜间顶部命令菜单在各项均可用时使用深底，含禁用项时沿用系统菜单色，以适应 Tk 在 Windows 绘制禁用文字的方式。[Tk 的原生菜单绘制](https://raw.githubusercontent.com/tcltk/tk/core-8-6-branch/win/tkWinMenu.c)
+
+普通窗口、最大化和全屏均默认采用内嵌书单。书单与当前工作页正文的上下边缘对齐，方便一边查看多书进度，一边校对眼前这本书或预览书签。内嵌时共用主窗口，顶栏的书单和设置入口始终留在原位。布局借鉴 Microsoft Fluent 2 的 inline drawer 交互，程序沿用 Tk 实现，无需引入 Fluent 组件库。[Fluent 2 Drawer 使用指南](https://fluent2.microsoft.design/components/web/react/core/drawer/usage)
+
+「操作 → 优先贴靠窗外」供希望利用桌面空余位置的用户选择。普通窗口外侧可完整放下书单时，以主窗口可见外框为基准对齐顶边和底边。空间不足时采用同窗并排布局。停靠方向与窗外贴靠偏好分别记忆，默认方向为左侧。
+
 ### 已确认的设置与工作区分工（2026-11-28）
 
-主窗口保留写入和目录校对两个工作标签。需要配置时按需打开设置页，完成后回到原工作位置。可以先配服务，再打开第一本书。服务地址、视觉模型、新书默认栏数及编号属于长期设置。本书可临时覆盖规则，旧草稿、手改标题和当前选择分别保留。API Key 默认仅在本次程序会话使用，主动勾选后由 Windows 凭据管理器保存，并提供忘记入口。
+v2.2.0 以目录工作台作为主入口。对一本书的写入确认贴近校对结果，批量队列和识别设置按需打开，返回时保留目录位置。确认区采用短任务就地完成的做法，队列单独提供多书选择所需的空间。参考 [Apple 的 Sheets 指南](https://developer.apple.com/design/human-interface-guidelines/sheets) 和 [Fluent 2 的 Drawer 指南](https://fluent2.microsoft.design/components/web/react/core/drawer/usage)。
+
+可以先配服务，再打开第一本书。服务地址、视觉模型、新书默认栏数及编号属于长期设置。本书可临时覆盖规则，旧草稿、手改标题和当前选择分别保留。API Key 默认仅在本次程序会话使用，主动勾选后由 Windows 凭据管理器保存，并提供忘记入口。
 
 工作台按任务显示工具。空工作台突出打开文件与配置入口，载入目录后才展开条目编辑。选择 AI 复核后先明确裁图与目的服务，由用户决定发送；模型候选继续逐项采纳。两种布局已做示意比较，采用主窗口内按需设置页。
 
@@ -61,7 +87,7 @@ WinUI Gallery 的局部动效和 SumatraPDF 的渲染队列用于对照设计与
 
 ## 设计方向
 
-围绕“选择PDF → 生成或导入目录 → 校对 → 保存JSON → 预览并写入”组织界面。沿用既有主界面和目录工作台两个标签页，保留原功能、选项、快捷键、拖放和安全确认；经用户确认移除的重复入口由现有页面控件与菜单承接。
+v2.2.0 的单书流程为「选择 PDF → 生成或导入目录 → 校对 → 确认写入」。以下记录保留此前双工作页设计的布局与验证背景。
 
 - 工作区、目录内容面和书页衬底分层配色。当前标签有下划线，选中项有整行底色，主要操作有实色按钮。次要操作与提示在三种主题中各自保持可读。
 - 写入设置、范围和执行反馈集中在底部。目录工作台的查找、筛选和显示方式贴近目录，翻页和缩放贴近书页。界面提供三档字号。

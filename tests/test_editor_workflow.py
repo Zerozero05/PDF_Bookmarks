@@ -142,12 +142,17 @@ class EditorWorkflowTests(unittest.TestCase):
         with patch.object(toc_editor.filedialog, "asksaveasfilename") as choose:
             self.editor.save()
         choose.assert_not_called()
-        self.assertTrue(self.errors)
+        self.assertIn("目标页未知", self.editor.save_problem.get())
+        self.assertEqual(self.editor.tree.selection(), ("2",))
+        self.assertFalse(self.errors)
         self.assertEqual(self.toc.read_bytes(), self.toc_bytes)
 
     def test_loaded_document_collapses_source_and_progress_tracks_the_whole_directory(self):
         self.assertEqual(self.editor.source_tabs.winfo_manager(), "pack")
+        self.editor.recognition_profile.require_confirmation = True
         self.load()
+        self.assertEqual(self.editor.review_progress.winfo_manager(), "grid")
+        self.assertEqual(self.editor.shortcut_hint.winfo_manager(), "pack")
         self.assertFalse(self.editor.source_tabs.winfo_manager())
         self.assertEqual(float(self.editor.review_progress.cget("maximum")), 5)
         self.assertEqual(float(self.editor.review_progress.cget("value")), 2)
@@ -191,7 +196,8 @@ class EditorWorkflowTests(unittest.TestCase):
         self.assertEqual(self.editor.title.get(), "")
         self.assertEqual(self.editor.target.get(), "尚未填完")
         self.editor.save()
-        self.assertTrue(self.errors)
+        self.assertIn("标题", self.editor.save_problem.get())
+        self.assertFalse(self.errors)
         self.assertEqual(self.editor.target.get(), "尚未填完")
 
     def test_matching_book_offers_restore_at_status_row(self):
@@ -214,7 +220,31 @@ class EditorWorkflowTests(unittest.TestCase):
         self.editor.restore_draft_button.invoke()
         self.assertEqual(self.snapshot(), expected)
         self.assertEqual(self.editor.tree.selection(), ("3",))
+        self.assertIn("核对标题和目标页", self.editor.status.get())
+        order = self.editor._footer.master.pack_slaves()
+        self.assertLess(order.index(self.editor._footer), order.index(self.editor._draft_bar))
         self.assertFalse(self.editor.restore_draft_button.winfo_manager())
+        self.assertFalse(self.errors)
+
+    def test_restored_missing_count_runs_existing_one_step_repair_and_tracks_undo(self):
+        self.load()
+        self.choose(0)
+        self.editor.save_draft()
+        self.editor.close()
+        self.editor = self.open()
+        self.assertTrue(self.editor.restore_draft())
+        button = self.editor._draft_repair_button
+        before = deepcopy(self.editor.draft.entries)
+        self.assertEqual(button.cget("text"), "1 项待定位 · 补全")
+        self.assertEqual(button.winfo_manager(), "grid")
+        button.invoke()
+        self.spin(lambda: not self.editor.busy)
+        self.assertEqual(self.editor.draft.entries[2].pdf_page, 4)
+        self.assertFalse(button.winfo_manager())
+        self.assertEqual([e.confirmed for e in self.editor.draft.entries], [e.confirmed for e in before])
+        self.editor.undo()
+        self.assertEqual(self.editor.draft.entries, before)
+        self.assertEqual(button.winfo_manager(), "grid")
         self.assertFalse(self.errors)
 
     def test_save_problem_remains_visible_through_review_navigation(self):
@@ -226,6 +256,7 @@ class EditorWorkflowTests(unittest.TestCase):
             export.assert_not_called()
         note = self.editor.save_problem.get()
         self.assertIn("目标页未知", note)
+        self.assertEqual(self.editor.tree.selection(), ("2",))
         self.assertEqual(self.editor._save_problem_label.winfo_manager(), "pack")
         self.editor.next_pending_button.invoke()
         self.assertEqual(self.editor.tree.selection(), ("1",))
@@ -389,7 +420,8 @@ class EditorWorkflowTests(unittest.TestCase):
         self.assertEqual(self.editor._editing_index, 1)
         self.assertEqual(self.editor.preview_page.get(), "3")
         self.assertFalse(self.editor.confirmed.get())
-        self.assertIn("已确认 3", self.editor.summary.get())
+        self.assertIn("已确认 3/5", self.editor._summary_tip.text)
+        self.assertNotIn("已确认", self.editor.summary.get())
         self.assertFalse(self.errors)
 
     def test_keypad_enter_confirms_multiple_rows_as_one_undoable_draft_change(self):
@@ -421,8 +453,9 @@ class EditorWorkflowTests(unittest.TestCase):
         self.press_enter(self.editor.tree)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.editor.tree.selection(), ("1", "2"))
-        self.assertTrue(self.errors)
-        self.assertIn("目标页", self.errors[-1])
+        self.assertEqual(self.errors, [])
+        self.assertIn("补全缺失目标页", self.editor.status.get())
+        self.assertEqual(self.editor.repair_targets_button.winfo_manager(), "place")
         self.editor.draft.entries[2].pdf_page = 9
         before = self.snapshot()
         self.press_enter(self.editor.tree)

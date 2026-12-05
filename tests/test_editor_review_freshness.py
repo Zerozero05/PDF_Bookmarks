@@ -37,6 +37,9 @@ class EditorReviewFreshnessTests(unittest.TestCase):
         self.assertEqual([sample.index for sample in third.preview.samples], [1, 2, 3])
 
     def test_reopening_issue_list_recomputes_after_confirmation(self):
+        ordinary = self.editor.show_issues()
+        self.assertFalse(any(issue.code == "unconfirmed" for issue in ordinary.issues))
+        self.editor.recognition_profile.require_confirmation = True
         first = self.editor.show_issues()
         self.assertTrue(any(issue.code == "unconfirmed" for issue in first.issues))
         for entry in self.editor.draft.entries:

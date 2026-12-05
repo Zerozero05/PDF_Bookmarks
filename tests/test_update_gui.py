@@ -28,7 +28,6 @@ class UpdateGuiTests(unittest.TestCase):
 
     def close_window(self):
         self.window.busy = False
-        self.window.editor = None
         if not self.window.closed:
             self.window._close()
 
@@ -50,10 +49,9 @@ class UpdateGuiTests(unittest.TestCase):
         self.assertTrue(self.window.update_block_reason())
         self.window.pending_editor_saves.clear()
         editor = tk.Toplevel(self.root)
-        self.window.editor = editor
-        self.assertTrue(self.window.update_block_reason())
+        with patch.object(self.window, "editor", editor):
+            self.assertTrue(self.window.update_block_reason())
         editor.destroy()
-        self.window.editor = None
         self.window._render_future = Future()
         self.assertTrue(self.window.update_block_reason())
         self.window._render_future.set_result(None)
@@ -111,6 +109,25 @@ class UpdateGuiTests(unittest.TestCase):
 
 
 class GuiEntryTests(unittest.TestCase):
+    def test_frozen_ai_check_without_credentials_can_verify_tls(self):
+        with tempfile.TemporaryDirectory() as name, patch("bookmarks_gui.launch") as launch, \
+                patch("recognition_settings.RecognitionPreferences.credentials") as credentials:
+            report = Path(name) / "tls.json"
+            self.assertEqual(gui_entry.main(["--check-ai", "tls", str(report)]), 0)
+            self.assertEqual(json.loads(report.read_text(encoding="utf-8")), {"action": "tls", "ok": True})
+            launch.assert_not_called()
+            credentials.assert_not_called()
+
+    def test_existing_report_blocks_sample_before_credentials_or_network(self):
+        with tempfile.TemporaryDirectory() as name, patch("vision_review.probe_service") as probe, \
+                patch("recognition_settings.RecognitionPreferences.credentials") as credentials:
+            report = Path(name) / "existing.json"
+            report.write_text("keep", encoding="utf-8")
+            self.assertEqual(gui_entry.main(["--check-ai", "sample", str(report)]), 1)
+            self.assertEqual(report.read_text(encoding="utf-8"), "keep")
+            credentials.assert_not_called()
+            probe.assert_not_called()
+
     def test_identity_diagnostic_never_creates_gui(self):
         with tempfile.TemporaryDirectory() as name, patch("bookmarks_gui.launch") as launch:
             output = Path(name) / "identity.json"

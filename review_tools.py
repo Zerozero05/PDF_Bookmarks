@@ -6,15 +6,21 @@ is editor-only state, not a change to the published directory JSON schema.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import re
 
 from bookmarks_core import BookmarkError
+from bookmark_destinations import label_rules, target_point
 from toc_generation import (Draft, DraftEntry, _CHAPTER, _FRONT, _LEVEL_ROOT, _PART,
                             _ROOT, _heading_number, _level, _mapped, _mapping,
                             _spaced_generated_title, apply_mapping, section_titles)
+
+
+class StaleRecognition(BookmarkError):
+    """The local draft changed after the comparison was rendered."""
 
 
 @dataclass(frozen=True)
@@ -60,7 +66,7 @@ class RecognitionRecord:
     before: DraftEntry | None
     after: DraftEntry | None
     protected: bool
-    source_page: int
+    source_page: int | None
     source_rect: tuple[float, float, float, float] | None
     insert_before: int | None = None
     message: str = ""
@@ -78,6 +84,11 @@ class RecognitionDiff:
     page_count: int
     mapping: dict | None
     base_source_titles: tuple[str, ...] | None = None
+
+    def matches_draft(self, draft):
+        return (draft is not None and draft.pdf_path == self.pdf_path and draft.page_count == self.page_count
+                and draft.mapping == self.mapping and tuple(draft.entries) == self.base_entries
+                and (tuple(draft.source_titles) if draft.source_titles is not None else None) == self.base_source_titles)
 
 
 def _positive(value):
@@ -99,9 +110,11 @@ def hierarchy_issues(entries):
     return issues
 
 
-def _parents(entries):
+def _parents(entries, groups=None):
     stack, parents = [], []
     for index, entry in enumerate(entries):
+        if groups and index and groups[entry.source_page] != groups[entries[index - 1].source_page]:
+            stack.clear()
         if not _positive(entry.level):
             parents.append(None)
             stack.clear()
@@ -118,7 +131,7 @@ _SPECIAL_ROOT = re.compile(r"^(?:目录|前言|序言|序|致谢|附录|索引|�
                            r"contents\b|preface\b|foreword\b|appendix\b|index\b|references\b)", re.I)
 
 
-def diagnose_draft(draft, *, numbering_style=None):
+def diagnose_draft(draft, *, numbering_style=None, require_confirmation=True):
     """List blockers separately from conservative, non-correcting warnings.
 
     Number gaps are compared only between siblings with the same number prefix.
@@ -136,7 +149,22 @@ def diagnose_draft(draft, *, numbering_style=None):
             _mapping(draft.mapping, draft.page_count)
         except BookmarkError as error:
             issues.append(ReviewIssue(None, "error", "page", "invalid_mapping", str(error)))
+    if draft.page_labels is not None:
+        try:
+            label_rules(draft.page_labels, draft.page_count)
+        except ValueError as error:
+            issues.append(ReviewIssue(None, "error", "page", "invalid_labels", str(error)))
     parents = _parents(draft.entries)
+    chapter_numbers = []
+    for entry in draft.entries:
+        title = entry.title.strip() if isinstance(entry.title, str) else ""
+        heading = _CHAPTER.match(title)
+        number = None
+        if heading and not _PART.match(title):
+            number = _heading_number(re.sub(r"^chapter\s+|^第\s*|\s*章$", "", heading[0], flags=re.I).strip())
+        chapter_numbers.append(number)
+    has_chapters = any(n is not None for n in chapter_numbers)
+    missing_chapters = set()
     duplicate, sequence = {}, {}
     root, previous_page = None, None
     special = False
@@ -153,13 +181,35 @@ def diagnose_draft(draft, *, numbering_style=None):
                 f"目标超出 PDF 的 {draft.page_count} 页。"))
         if entry.printed_page is not None and not _positive(entry.printed_page):
             issues.append(ReviewIssue(index, "error", "page", "invalid_printed_page", "印刷页码必须是正整数或留空。"))
-        if entry.confirmed is not True:
+        if entry.target_point is not None:
+            try:
+                target_point(entry.target_point)
+            except ValueError as error:
+                issues.append(ReviewIssue(index, "error", "page", "invalid_target_point", str(error)))
+        if require_confirmation and entry.confirmed is not True:
             issues.append(ReviewIssue(index, "error", "confirmation", "unconfirmed", "尚未人工确认，请校对后确认。"))
+        if entry.confidence == "低" and not entry.confirmed:
+            source = "OCR " if "OCR" in draft.method.upper() else ""
+            issues.append(ReviewIssue(index, "warning", "title", "low_confidence",
+                f"{source}识别可信度低，可对照原页检查标题和编号。"))
         if entry.level == 1:
             root, previous_page = index, None
             special = bool(title_valid and _SPECIAL_ROOT.match(entry.title.strip()))
         if not title_valid:
             continue
+        parent = parents[index]
+        if chapter_numbers[index] is None and parent is not None:
+            chapter_numbers[index] = chapter_numbers[parent]
+        section = _SECTION_NUMBER.match(entry.title)
+        if section and re.search(r"[.．]", section[1]):
+            expected = int(re.split(r"[.．]", section[1], maxsplit=1)[0])
+            owner = chapter_numbers[index]
+            missing = (owner is not None and expected != owner or parent is None
+                       and (has_chapters or "未识别到完整上级标题" in entry.note))
+            if missing and expected not in missing_chapters:
+                missing_chapters.add(expected)
+                issues.append(ReviewIssue(index, "warning", "hierarchy", "missing_chapter",
+                    f"节号 {section[1]} 缺少对应的第 {expected} 章上级，请对照原目录核对章名和层级。"))
         page_key = ("pdf", entry.pdf_page) if _positive(entry.pdf_page) else ("printed", entry.printed_page)
         if _positive(page_key[1]):
             key = (parents[index], entry.title.strip(), page_key)
@@ -175,7 +225,7 @@ def diagnose_draft(draft, *, numbering_style=None):
             previous_page = (index, entry.pdf_page)
         if special or not _positive(entry.level) or entry.level == 1:
             continue
-        match = _SECTION_NUMBER.match(entry.title)
+        match = section
         if not match:
             continue
         number = tuple(int(part) for part in re.split(r"\s*[.．]\s*", match[1]))
@@ -296,12 +346,13 @@ def _content(entry):
     return entry.level, entry.title, entry.printed_page, entry.pdf_page
 
 
-def _manual(entry):
-    return entry.confirmed is True or any(word in (entry.confidence + entry.note) for word in ("手工", "人工修改"))
+def _protected_entry(entry):
+    return (entry.confirmed is True or entry.confidence == "已导入"
+            or any(word in (entry.confidence + entry.note) for word in ("手工", "人工修改")))
 
 
 def contextualize_candidates(draft, candidates, *, source_page, source_rect=None,
-                             numbering_style="chapter_section"):
+                             numbering_style="chapter_section", protected_indices=()):
     """Restore one-page OCR proposals in the complete draft's chapter context.
 
     The generator's synthetic directory root is excluded. Unique physical rows
@@ -413,54 +464,16 @@ def contextualize_candidates(draft, candidates, *, source_page, source_rect=None
             entry.pdf_page = old.pdf_page if old is not None and old.printed_page == entry.printed_page else None
     for entry in result.entries:
         entry.confirmed = False
-    # A temporary complete context reserves old explicit numbers, including
-    # chapters on other TOC pages. It is never returned as the current draft.
-    proposal = diff_recognition(draft, result, source_page=source_page, source_rect=region)
-    working = deepcopy(draft)
-    sources = {id(entry): source for entry, source in zip(working.entries,
-        draft.source_titles if draft.source_titles is not None else [entry.title for entry in draft.entries])}
-    additions = {}
-    unchanged = {}
-    prior_formatted = section_titles(draft, numbering_style,
-        source_titles=draft.source_titles if draft.source_titles is not None else [entry.title for entry in draft.entries])
+    proposal = diff_recognition(draft, result, source_page=source_page, source_rect=region,
+                                numbering_style=numbering_style, protected_indices=protected_indices)
     for record in proposal.records:
-        if record.candidate_index is None:
-            continue
-        ci = record.candidate_index
-        entry = result.entries[ci]
-        if record.kind in ("existing", "change"):
-            index = record.existing_indices[0]
-            old = draft.entries[index]
-            raw_old = draft.source_titles[index] if draft.source_titles is not None else old.title
-            if (_spaced_generated_title(raw_old) == _spaced_generated_title(result.source_titles[ci])
-                    and (old.level, old.printed_page, old.pdf_page) == (entry.level, entry.printed_page, entry.pdf_page)
-                    and old.title == prior_formatted[index]):
-                # Keep equivalent generated formatting, never a later manual
-                # rename: protection is an adoption rule, not replacement of
-                # the actual OCR text shown in the comparison.
-                unchanged[ci] = old.title
-            working.entries[index] = entry
-        elif record.kind == "new":
-            additions.setdefault(record.insert_before, []).append((ci, entry))
-        else:
-            continue
-        sources[id(entry)] = result.source_titles[ci]
-    assembled = []
-    for index in range(len(working.entries) + 1):
-        assembled.extend(entry for _, entry in sorted(additions.get(index, ())))
-        if index < len(working.entries):
-            assembled.append(working.entries[index])
-    working.entries = assembled
-    titles = section_titles(working, numbering_style, source_titles=[sources[id(entry)] for entry in assembled])
-    candidate_ids = {id(entry): ci for ci, entry in enumerate(result.entries)}
-    for entry, title in zip(assembled, titles):
-        ci = candidate_ids.get(id(entry))
-        if ci is not None:
-            entry.title = unchanged.get(ci, title)
+        if record.after is not None:
+            result.entries[record.candidate_index].title = record.after.title
     return result
 
 
-def diff_recognition(draft, candidates, *, source_page, source_rect=None, protected_indices=()):
+def diff_recognition(draft, candidates, *, source_page, source_rect=None, protected_indices=(),
+                     numbering_style=None):
     """Compare a local OCR pass without replacing existing or missing entries.
 
     A unique physical row is the primary match; exact title plus target/printed
@@ -493,6 +506,56 @@ def diff_recognition(draft, candidates, *, source_page, source_rect=None, protec
             if len(exact) == 1:
                 options = exact
         possibilities[ci] = options
+    return _compare_recognition(draft, candidates, candidate_sources, possibilities, scope,
+                                protected, source_page, region, numbering_style=numbering_style)
+
+
+def _format_review_titles(draft, records, style):
+    """Compare titles in the book's numbering style; retain the model's literal source for later use."""
+    sources = draft.source_titles if draft.source_titles is not None else [entry.title for entry in draft.entries]
+    previous = section_titles(draft, style, source_titles=sources)
+    matches, additions = {}, {}
+    for record in records:
+        if record.kind in ("existing", "change"):
+            matches[record.existing_indices[0]] = record
+        elif record.kind == "new":
+            additions.setdefault(record.insert_before, []).append(record)
+
+    # The parent chapter and reserved section numbers can be on a different source page.
+    context = []
+    for index in range(len(draft.entries) + 1):
+        for record in additions.get(index, ()):
+            context.append((record.after, record.source_title, record))
+        if index < len(draft.entries):
+            record = matches.get(index)
+            context.append((record.after, record.source_title, record) if record else
+                           (draft.entries[index], sources[index], None))
+    titles = section_titles(replace(draft, entries=[entry for entry, _, _ in context]), style,
+                            source_titles=[raw for _, raw, _ in context])
+    for (entry, raw, record), title in zip(context, titles):
+        if record is None:
+            continue
+        old = record.before
+        if old is not None:
+            index = record.existing_indices[0]
+            if old.title == raw and (draft.source_titles is None or record.protected):
+                # A corroborated imported or manually chosen title needs no new numbering.
+                title = old.title
+            elif (old.title == previous[index] and _spaced_generated_title(sources[index]) == _spaced_generated_title(raw)
+                  and (old.level, old.printed_page, old.pdf_page) == (entry.level, entry.printed_page, entry.pdf_page)):
+                title = old.title
+        if title == entry.title:
+            continue
+        after = replace(entry, title=title)
+        kind = record.kind
+        if old is not None and record.parent_id is None:
+            kind = "existing" if _content(old) == _content(after) else "change"
+        records[record.candidate_index] = replace(record, after=after, kind=kind)
+
+
+def _compare_recognition(draft, candidates, candidate_sources, possibilities, scope, protected,
+                         source_page, region, *, whole_book=False, numbering_style=None, groups=None):
+    """Apply the same row, parent and manual protection rules to page or book evidence."""
     claims = {}
     for ci, options in possibilities.items():
         if options is not None and len(options) == 1:
@@ -500,16 +563,22 @@ def diff_recognition(draft, candidates, *, source_page, source_rect=None, protec
     matches = {ci: options[0] for ci, options in possibilities.items()
                if options is not None and len(options) == 1 and len(claims[options[0]]) == 1}
     used = set(matches.values())
+    matched_indices = sorted(matches)
     parents = _parents(draft.entries)
-    candidate_parents = _parents(candidates)
+    candidate_parents = _parents(candidates, groups)
     records = []
     for ci, candidate in enumerate(candidates):
         options = possibilities[ci]
         existing = matches.get(ci)
         before = draft.entries[existing] if existing is not None else None
-        locked = existing is not None and (existing in protected or _manual(before))
+        locked = existing is not None and (existing in protected or _protected_entry(before))
         kind = "existing" if before is not None and _content(before) == _content(candidate) else "change" if before is not None else "new"
         insert_before, message, parent_id = None, "", None
+        if whole_book and existing is not None and candidate_parents[ci] is not None:
+            parent = candidate_parents[ci]
+            if parent not in matches or matches[parent] != parents[existing]:
+                kind, parent_id = "change", f"candidate:{parent}"
+                message = "本目录原页显示其父章节与现有目录不同，请一并核对。"
         if existing is None and options:
             kind, message = "ambiguous", "多个来源行或多个候选争用同一行，不能自动匹配。"
         elif options is None:
@@ -518,12 +587,25 @@ def diff_recognition(draft, candidates, *, source_page, source_rect=None, protec
         elif existing is None:
             # Candidate order already reflects recognition's single/two-column
             # reading order; do not resort the page merely by its Y coordinate.
-            earlier = [(c, i) for c, i in matches.items() if c < ci]
-            later = [(c, i) for c, i in matches.items() if c > ci]
-            left = max(earlier, default=None)
-            right = min(later, default=None)
+            at = bisect_left(matched_indices, ci)
+            previous = matched_indices[at - 1] if at else None
+            following = matched_indices[at] if at < len(matched_indices) else None
+            if groups:
+                group = groups[candidate.source_page]
+                if previous is not None and groups[candidates[previous].source_page] != group:
+                    previous = None
+                if following is not None and groups[candidates[following].source_page] != group:
+                    following = None
+            left = (previous, matches[previous]) if previous is not None else None
+            right = (following, matches[following]) if following is not None else None
             if left is not None and right is not None and left[1] >= right[1]:
                 kind, message = "ambiguous", "相邻来源的目录顺序冲突，请先人工校正。"
+            elif whole_book and ((left is not None and right is not None and right[1] > left[1] + 1)
+                    or (left is None and right is not None and any(
+                        entry.title.strip() != "目录" or entry.pdf_page != source_page
+                        for entry in draft.entries[:right[1]]))
+                    or (right is None and left is not None and left[1] + 1 < len(draft.entries))):
+                kind, message = "ambiguous", "相邻位置有未能定位的原条目，请核对新增条目的顺序。"
             elif right is not None:
                 insert_before = right[1]
             elif left is not None:
@@ -568,15 +650,17 @@ def diff_recognition(draft, candidates, *, source_page, source_rect=None, protec
                         kind, message = "ambiguous", "无法唯一确定新增条目的父章节，请手工添加。"
         records.append(RecognitionRecord(f"candidate:{ci}", kind,
             (existing,) if existing is not None else tuple(options or ()), ci,
-            deepcopy(before), deepcopy(candidate), bool(locked), source_page,
+            deepcopy(before), deepcopy(candidate), bool(locked), candidate.source_page if whole_book else source_page,
             _rect(candidate.source_rect), insert_before, message, parent_id,
             candidate_sources[ci] if candidate_sources is not None else candidate.title))
     for index in scope:
         if index not in used:
             entry = draft.entries[index]
             records.append(RecognitionRecord(f"missing:{index}", "missing", (index,), None,
-                deepcopy(entry), None, index in protected or _manual(entry), source_page,
+                deepcopy(entry), None, index in protected or _protected_entry(entry), entry.source_page if whole_book else source_page,
                 _rect(entry.source_rect), message="本次未识别到，原条目保留，不会自动删除。"))
+    if numbering_style is not None:
+        _format_review_titles(draft, records, numbering_style)
     return RecognitionDiff(tuple(records), source_page, region, tuple(deepcopy(draft.entries)),
                            draft.pdf_path, draft.page_count, deepcopy(draft.mapping),
                            tuple(draft.source_titles) if draft.source_titles is not None else None)
@@ -588,10 +672,8 @@ def merge_recognition(draft, diff, accepted_ids, *, allow_protected=()):
     Missing rows are always retained. Every changed/new row becomes unconfirmed.
     The caller records the returned draft as one normal undoable transaction.
     """
-    if (tuple(draft.entries) != diff.base_entries or draft.pdf_path != diff.pdf_path
-            or draft.page_count != diff.page_count or draft.mapping != diff.mapping
-            or (tuple(draft.source_titles) if draft.source_titles is not None else None) != diff.base_source_titles):
-        raise BookmarkError("草稿已变化，请重新生成重识别对照后再应用。")
+    if not diff.matches_draft(draft):
+        raise StaleRecognition("草稿已变化，请按最新草稿重新对照后再应用。")
     selected = set(accepted_ids)
     overrides = set(allow_protected)
     records = {record.id: record for record in diff.records}
@@ -614,7 +696,7 @@ def merge_recognition(draft, diff, accepted_ids, *, allow_protected=()):
         if record.kind == "existing":
             continue
         if record.protected and record.id not in overrides:
-            raise BookmarkError("已确认或手工修改的条目受到保护；须明确允许替换。")
+            raise BookmarkError("此条目受到保护。请核对差异后明确允许替换。")
         if record.parent_id and record.parent_id.startswith("candidate:"):
             parent = records[record.parent_id]
             if parent.kind == "ambiguous" or (parent.kind == "new" and parent.id not in selected):
@@ -624,9 +706,12 @@ def merge_recognition(draft, diff, accepted_ids, *, allow_protected=()):
             raise BookmarkError("候选标题为空或无效，不能合并。")
         entry.confirmed = False
         entry.note = (entry.note + " 局部重识别结果，请重新核对标题、层级与目标页。").strip()
+        source_title = record.source_title
         if record.kind == "change":
             index = record.existing_indices[0]
             prior = result.entries[index]
+            if source_by_entry is not None and entry.title == prior.title:
+                source_title = source_by_entry[id(prior)]
             if entry.pdf_page == prior.pdf_page and entry.target_point is None:
                 entry.target_point = prior.target_point
             result.entries[index] = entry
@@ -634,7 +719,7 @@ def merge_recognition(draft, diff, accepted_ids, *, allow_protected=()):
         elif record.kind == "new":
             additions.setdefault(record.insert_before, []).append((record.candidate_index, record.id, entry))
         if source_by_entry is not None:
-            source_by_entry[id(entry)] = record.source_title
+            source_by_entry[id(entry)] = source_title
     merged = []
     for index in range(len(result.entries) + 1):
         merged.extend(entry for _, _, entry in sorted(additions.get(index, [])))
@@ -664,14 +749,13 @@ def merge_recognition(draft, diff, accepted_ids, *, allow_protected=()):
     for additions_at in additions.values():
         for _, record_id, entry in additions_at:
             candidate_entries[record_id] = entry
-    for additions_at in additions.values():
-        for _, record_id, entry in additions_at:
-            parent_id = records[record_id].parent_id
-            if parent_id is None:
-                continue
-            expected = result.entries[int(parent_id.split(":")[1])] if parent_id.startswith("existing:") else candidate_entries[parent_id]
-            if merged_parents[positions[id(entry)]] != positions[id(expected)]:
-                raise BookmarkError("新增条目的父章节不一致，请手工校对后再合并。")
+    for record in diff.records:
+        parent_id = record.parent_id
+        if not parent_id or record.id not in selected or record.kind not in ("new", "change"):
+            continue
+        expected = result.entries[int(parent_id.split(":")[1])] if parent_id.startswith("existing:") else candidate_entries[parent_id]
+        if merged_parents[positions[id(candidate_entries[record.id])]] != positions[id(expected)]:
+            raise BookmarkError("所选条目的父章节不一致，请手工校对后再合并。")
     result.entries = merged
     if source_by_entry is not None:
         result.source_titles = [source_by_entry[id(entry)] for entry in merged]

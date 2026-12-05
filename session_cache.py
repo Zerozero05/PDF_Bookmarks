@@ -13,6 +13,11 @@ import sys
 from threading import RLock
 
 
+def document_path(path):
+    """Use a lexical absolute path, retaining the final symlink for the writer's checks."""
+    return Path(os.path.abspath(os.path.expanduser(os.fspath(path))))
+
+
 def pdf_identity(path):
     """Bind cache entries to the current file, not merely its displayed name."""
     path = Path(path).expanduser().resolve()

@@ -46,6 +46,17 @@ class VisionReviewTests(unittest.TestCase):
             read_region("https://example.invalid/v1", "vision", "local-key", b"crop", "自动", cancel)
         opener.assert_not_called()
 
+    @patch("vision_review.build_opener")
+    def test_document_request_sends_outline_as_reference_and_only_one_page_image(self, opener):
+        context = {"目录原页": 3, "原目录参考": [{"title": "旧目录原文", "level": 2, "printed_page": 4}]}
+        reply = {"choices": [{"message": {"content": '{"rows":[]}'}}]}
+        opener.return_value.open.return_value = io.BytesIO(json.dumps(reply).encode())
+        self.assertEqual(read_region("https://example.invalid/v1", "visual", "local-key",
+                                     b"page image", "single", Event(), context), [])
+        content = json.loads(opener.return_value.open.call_args.args[0].data)["messages"][0]["content"]
+        self.assertEqual([part["type"] for part in content], ["text", "image_url"])
+        self.assertEqual(json.loads(content[0]["text"].splitlines()[-1]), context)
+
     def test_coordinates_return_to_original_page_without_inventing_target(self):
         row = {"title": "1.2 连续性", "level": 2, "printed_page": None,
                "box": [0, 250, 500, 750]}

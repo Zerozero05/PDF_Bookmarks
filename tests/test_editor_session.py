@@ -72,6 +72,18 @@ class EditorSessionTests(unittest.TestCase):
         restored, _, _ = restore_state(state)
         self.assertEqual(restored.entries[1].source_rect, (0.1, 0.2, 0.8, 0.4))
 
+    def test_legacy_deleted_or_moved_row_recovers_from_per_entry_sources(self):
+        for stale in (["Preface", "第一章基础", "基本概念", "旧手工项"], ["基本概念", "旧手工项", "第一章基础"]):
+            with self.subTest(stale=stale):
+                state = self.state()
+                state["draft"]["entries"][2]["title"] = "手工标题"
+                state["draft"]["source_titles"] = stale.copy()
+                restored, sources, _ = restore_state(state)
+                self.assertEqual(restored.source_titles, ["第一章基础", "基本概念", "手工标题"])
+                self.assertEqual(state["draft"]["source_titles"], stale)
+                self.assertEqual(sources, ["第一章基础", "基本概念", None])
+                self.assertEqual([e.pdf_page for e in restored.entries], [3, None, None])
+
     def test_invalid_states_are_rejected_without_applying_a_mapping(self):
         mutations = [
             lambda s: s.update(schema_version=True),
@@ -146,6 +158,30 @@ class EditorSessionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "PDF 已变化"):
             self.store.load(self.pdf)
         self.assertEqual(target.read_bytes(), original)
+
+    def test_only_verified_outline_change_can_move_existing_recovery_to_new_revision(self):
+        stat = self.pdf.stat()
+        before = (stat.st_size, stat.st_mtime_ns)
+        self.store.follow_bookmark_write(self.pdf, before, before)
+        self.assertFalse(self.store.exists(self.pdf))
+        state = self.state()
+        target = self.store.save(self.pdf, state)
+        original = target.read_bytes()
+        os.utime(self.pdf, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        written = (stat.st_size, self.pdf.stat().st_mtime_ns)
+        for old, new in ((written, written), (before, before)):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                self.store.follow_bookmark_write(self.pdf, old, new)
+            self.assertEqual(target.read_bytes(), original)
+        self.store.follow_bookmark_write(self.pdf, before, written)
+        self.assertEqual(self.store.load(self.pdf), state)
+        content = target.read_bytes()
+        self.store.follow_bookmark_write(self.pdf, before, written)
+        self.assertEqual(target.read_bytes(), content)
+        target.write_bytes(b"{invalid")
+        with self.assertRaises(ValueError):
+            self.store.follow_bookmark_write(self.pdf, before, written)
+        self.assertEqual(target.read_bytes(), b"{invalid")
 
     def test_pdf_change_during_atomic_save_keeps_previous_recovery(self):
         target = self.store.save(self.pdf, self.state())

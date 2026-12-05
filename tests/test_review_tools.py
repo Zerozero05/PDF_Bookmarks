@@ -48,6 +48,18 @@ class ReviewDiagnosticsTests(unittest.TestCase):
         self.assertEqual({item.category for item in issues}, {"confirmation", "page"})
         self.assertTrue(all(item.severity == "error" for item in issues))
 
+    def test_optional_review_marks_separate_output_errors_from_ocr_warnings(self):
+        current = draft([row("序言"), row("正文", 2)])
+        current.entries[0].confidence = "低"
+        current.entries[1].target_point = (1.5, 0.2)
+        before = deepcopy(current)
+        issues = diagnose_draft(current, require_confirmation=False)
+        self.assertEqual([(item.index, item.code) for item in issues if item.severity == "error"],
+                         [(1, "invalid_target_point")])
+        self.assertEqual([(item.index, item.code) for item in issues if item.severity == "warning"],
+                         [(0, "low_confidence")])
+        self.assertEqual(current, before)
+
     def test_same_title_and_page_in_different_chapters_not_duplicate(self):
         current = draft([row("第一章", 1), row("习题", 2, level=2),
                          row("第二章", 2), row("习题", 2, level=2)])
@@ -231,12 +243,14 @@ class LocalRecognitionTests(unittest.TestCase):
             merge_recognition(current, proposal, [proposal.records[0].id])
 
     def test_protected_confirmed_manual_and_explicit_indices_require_override(self):
-        for mode in ("confirmed", "manual", "index"):
+        for mode in ("confirmed", "manual", "imported", "index"):
             current = self.original()
             if mode == "confirmed":
                 current.entries[1].confirmed = True
             elif mode == "manual":
                 current.entries[1].confidence = "手工校正"
+            elif mode == "imported":
+                current.entries[1].confidence = "已导入"
             proposal = diff_recognition(current, [row("1.1 新", 2, level=2, y=.2)], source_page=2,
                                         protected_indices=[1] if mode == "index" else [])
             record = proposal.records[0]

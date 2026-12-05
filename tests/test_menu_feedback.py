@@ -124,6 +124,23 @@ class MenuFeedbackTests(unittest.TestCase):
                 finally:
                     later.destroy()
 
+    def test_dark_commands_refresh_when_disabled_items_enter_or_leave(self):
+        menu = self.menu
+        menu._pdf_command_menu = True
+        palette = ui_theme.PALETTES["dark"]
+        menu.entryconfigure(1, state="normal")
+        ui_theme.refresh_command_menu(menu)
+        background = ui_theme.WINDOWS_DARK_MENU if self.root.tk.call("tk", "windowingsystem") == "win32" else palette["surface"]
+        self.assertEqual(self.rgb(menu.cget("background")), self.rgb(background))
+        menu.entryconfigure(1, state="disabled")
+        ui_theme.refresh_command_menu(menu)
+        self.assert_menu_colors(menu, palette)
+        menu.invoke(1)
+        self.assertNotIn("disabled", self.calls)
+        menu.entryconfigure(1, state="normal")
+        ui_theme.refresh_command_menu(menu)
+        self.assertEqual(self.rgb(menu.cget("background")), self.rgb(background))
+
     def test_hover_feedback_keeps_button_geometry_focus_and_disabled_state(self):
         self.root.focus_force()
         self.entry.focus_set()

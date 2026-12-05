@@ -107,11 +107,13 @@ class EditorIntegrationTests(unittest.TestCase):
         self.editor.confirmed.set(True)
         self.editor.update_entry()
         self.assertIn("未知", self.errors[-1])
+        self.errors.clear()
         self.editor.confirmed.set(False)
         with patch.object(toc_editor.filedialog, "asksaveasfilename") as dialog:
             self.editor.save()
             dialog.assert_not_called()
-        self.assertIn("未知", self.errors[-1])
+        self.assertIn("未知", self.editor.save_problem.get())
+        self.assertFalse(self.errors)
 
     def test_confirm_all_requires_explicit_yes(self):
         self.load()
@@ -233,7 +235,7 @@ class EditorIntegrationTests(unittest.TestCase):
 
 
 class MainWindowEditorTests(unittest.TestCase):
-    def test_saved_json_returns_to_preview_and_preserves_other_batch_items(self):
+    def test_saved_json_stays_in_review_and_preserves_items_for_explicit_batch_preview(self):
         from bookmarks_gui import BookmarkWindow
 
         with tempfile.TemporaryDirectory(prefix="zotero-editor-return-") as temporary:
@@ -267,12 +269,20 @@ class MainWindowEditorTests(unittest.TestCase):
                     deadline = time.monotonic() + 5
                     while time.monotonic() < deadline:
                         root.update()
-                        if editor.closed and not main.busy and all(item["ready"] for item in main.items.values()):
+                        if not editor.busy and editor._loaded_json == first_toc:
                             break
                         time.sleep(0.01)
                     else:
-                        self.fail("保存目录后主窗口未完成预览。")
+                        self.fail("工作台未完成目录保存。")
                     choose.assert_not_called()
+                self.assertIs(main._active_editor(), editor)
+                main.open_write_queue()
+                main._preview()
+                deadline = time.monotonic() + 5
+                while main.busy and time.monotonic() < deadline:
+                    root.update()
+                    time.sleep(.01)
+                self.assertTrue(all(item["ready"] for item in main.items.values()))
                 self.assertEqual(len(main.items), 2)
                 self.assertEqual(main.mode.get(), "dropped")
                 pairs = {Path(item["pdf_path"]): Path(item["toc_path"]) for item in main.items.values()}

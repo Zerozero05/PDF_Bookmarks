@@ -3,6 +3,13 @@
 from __future__ import annotations
 
 import tkinter as tk
+from tkinter import ttk
+
+
+def menu_group(parent, label):
+    menu = tk.Menu(parent, tearoff=False)
+    parent.add_cascade(label=label, menu=menu)
+    return menu
 
 
 class PaneMemory:
@@ -117,6 +124,46 @@ class PaneMemory:
             # Parent-window destruction may precede the owner's cleanup.
             pass
         self._bindings.clear()
+
+
+def wrap_controls(parent, groups, *, padding=0, style="TFrame"):
+    """Keep related controls together, reflowing only when a group changes rows."""
+    lines = [ttk.Frame(parent, style=style) for _ in groups]
+    for line in lines:
+        line.lower()
+    positions = None
+
+    def fit(_event=None):
+        nonlocal positions
+        # An inactive Notebook page receives provisional sizes. Repack on Map
+        # when its toolbar has real space, so its request cannot resize the page again.
+        if _event is not None and not parent.winfo_viewable():
+            return
+        available = parent.winfo_width() - padding
+        used = row = 0
+        new_positions = []
+        for control in groups:
+            width = control.winfo_reqwidth()
+            if available > 1 and used and used + 4 + width > available:
+                row += 1
+                used = 0
+            new_positions.append(row)
+            used += width + (4 if used else 0)
+        if positions == new_positions:
+            return
+        positions = new_positions
+        for line in lines:
+            line.pack_forget()
+        for index, (control, row) in enumerate(zip(groups, positions)):
+            control.pack_forget()
+            gap = 4 if index and positions[index - 1] == row else 0
+            control.pack(in_=lines[row], side="left", padx=(gap, 0))
+        for index in range(positions[-1] + 1):
+            lines[index].pack(anchor="w", pady=(2 if index else 0, 0))
+
+    fit()
+    parent.bind("<Configure>", fit, add="+")
+    parent.bind("<Map>", fit, add="+")
 
 
 class ColumnMemory:

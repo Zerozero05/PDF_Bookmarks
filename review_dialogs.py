@@ -126,9 +126,10 @@ def show_vision_request(parent, page, png, base, model, on_send):
     return window.show()
 
 
-def show_issues(parent, draft, on_locate, *, numbering_style=None):
-    window = ReviewWindow(parent, "目录问题清单", "保存阻塞项需要处理；疑似漏节、重复或页码倒退仅供人工复核，不会自动修改目录。")
-    window.issues = diagnose_draft(draft, numbering_style=numbering_style)
+def show_issues(parent, draft, on_locate, *, numbering_style=None, require_confirmation=True):
+    window = ReviewWindow(parent, "目录问题清单", "先处理阻止输出的条目。编号缺口、重复标题和页码倒退可对照原页复核。")
+    window.issues = diagnose_draft(draft, numbering_style=numbering_style, require_confirmation=require_confirmation)
+    window.issues.sort(key=lambda issue: issue.severity != "error")
     issue_titles = tuple(entry.title for entry in draft.entries)
     categories = {"title": "标题", "hierarchy": "层级/编号", "page": "页码", "confirmation": "人工确认"}
     severities = {"error": "保存阻塞", "warning": "复核提示", "info": "说明"}
@@ -163,12 +164,12 @@ def show_issues(parent, draft, on_locate, *, numbering_style=None):
     window.locate_button.configure(command=locate, state="disabled")
     errors = sum(issue.severity == "error" for issue in window.issues)
     warnings = sum(issue.severity == "warning" for issue in window.issues)
-    window.status.set(f"保存阻塞 {errors} 项原因 · 复核提示 {warnings} 项原因；同一条目可能有多个独立原因。")
+    window.status.set(f"{errors} 个问题须修正 · {warnings} 条复核提示")
     if window.issues:
         tree.selection_set("0")
         selected()
     else:
-        window.set_detail("未发现保存阻塞或当前规则可检测的可疑项。自动诊断不能保证目录没有漏项，请继续核对原目录和目标页。")
+        window.set_detail("当前检查没有发现问题。可返回工作台保存目录，或抽查书签的实际落点。")
     return window.show()
 
 
@@ -295,7 +296,7 @@ def _entry_text(entry):
 
 
 def show_recognition_diff(parent, draft, diff, on_apply):
-    window = ReviewWindow(parent, "局部重识别候选对照", "选择需要接受的新增/变化候选后应用。原有缺失项保持；歧义项不能自动合并。已确认和手工修改项默认受保护。")
+    window = ReviewWindow(parent, "局部重识别候选对照", "选择要采纳的变化。导入、已确认和手工修改的条目默认受保护，有歧义的建议可定位后手改。")
     window.geometry("1000x640")
     window.minsize(650, 480)
     window.diff = diff
@@ -330,7 +331,7 @@ def show_recognition_diff(parent, draft, diff, on_apply):
             return
         protected = tuple(record.id for record in adopted if record.protected)
         if protected and not window.override_protected.get():
-            window.error("所选包含受保护的已确认或手工修改条目；如需替换，请先明确勾选允许替换。")
+            window.error("所选包含受保护的条目。核对差异后可勾选允许替换。")
             return
         window.commit(on_apply, tuple(record.id for record in adopted), protected)
 

@@ -55,6 +55,8 @@ def existing_point(document, xref, page_number):
     import pymupdf
     import re
     kind, raw = document.xref_get_key(xref, "Dest")
+    if kind != "array" and document.xref_get_key(xref, "A/S") == ("name", "/GoTo"):
+        kind, raw = document.xref_get_key(xref, "A/D")
     if kind != "array":
         return None
     fields = re.findall(r"/XYZ|[^\s\[\]/]+", raw)
@@ -63,8 +65,11 @@ def existing_point(document, xref, page_number):
     page = document[page_number-1]
     if fields[:3] != [str(page.xref), "0", "R"] or "null" in fields[4:6]:
         return None
-    local = pymupdf.Point(float(fields[4])-page.cropbox.x0,
-                          page.mediabox.y1-page.cropbox.y0-float(fields[5])) * page.rotation_matrix
+    try:
+        x, y = float(fields[4]), float(fields[5])
+    except ValueError:
+        return None
+    local = pymupdf.Point(x-page.cropbox.x0, page.mediabox.y1-page.cropbox.y0-y) * page.rotation_matrix
     point = local.x/page.rect.width, local.y/page.rect.height
     return point if all(0 <= n <= 1 for n in point) else None
 

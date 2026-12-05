@@ -1,12 +1,20 @@
 """Manual image-only TOC suggestions via compatible vision chat endpoints."""
 import base64
 import json
-from http.client import HTTPException
+import re
+import errno
+import socket
+import ssl
+from http.client import BadStatusLine, HTTPException, IncompleteRead, RemoteDisconnected
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from toc_generation import Draft, DraftEntry
+from vision_network import https_handlers
+
+_MODEL_LIST_BYTES = 4 * 1024 * 1024
+_OPENAI_VISION_MODELS = ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-4.1-mini")
 
 
 class _FixedDestination(HTTPRedirectHandler):
@@ -14,16 +22,165 @@ class _FixedDestination(HTTPRedirectHandler):
         return None
 
 
+def _network_failure(error):
+    cause = error.reason if isinstance(error, URLError) else error
+    code = getattr(cause, "winerror", None) or getattr(cause, "errno", None)
+    if isinstance(cause, FileNotFoundError):
+        return "找不到连接所需的本地文件，请检查程序安装包或自定义证书路径。", False
+    if isinstance(cause, ssl.SSLError) or code in {12037, 12038, 12044, 12045, 12057, 12169, 12170, 12175}:
+        return "TLS 验证或握手失败，请检查系统时间、证书和代理的 HTTPS 设置。", False
+    if isinstance(cause, socket.gaierror) or code == 12007:
+        return "无法解析服务或代理的域名，请检查地址及当前网络的 DNS。", False
+    if isinstance(cause, TimeoutError) or code in {12002, 10060, errno.ETIMEDOUT}:
+        return "连接或接收响应超时，请检查网络与代理后重试。", True
+    if code in {12166, 12167, 12178, 12180}:
+        return "Windows 无法解析自动代理配置，请检查系统代理脚本或自动检测设置。", False
+    if code in {12029, 10061, errno.ECONNREFUSED, errno.ENETUNREACH, errno.EHOSTUNREACH}:
+        return "无法建立连接，请检查服务地址及系统或环境代理是否正在运行。", True
+    if isinstance(cause, (RemoteDisconnected, ConnectionResetError, ConnectionAbortedError)) or code in {12030, 10053, 10054}:
+        return "连接被中断，请检查网络或代理后重试。", True
+    if isinstance(cause, (IncompleteRead, BadStatusLine)) or code in {12032, 12152}:
+        return "服务或代理返回的 HTTP 响应不完整，请稍后重试。", True
+    if isinstance(code, int):
+        return f"网络请求失败（系统错误 {code}），请检查网络或代理。", False
+    return "未收到完整响应，请检查网络或代理。", False
+
+
+def _response_bytes(request, cancel, *, limit, timeout, operation):
+    read_only = request.get_method() == "GET"
+    for attempt in range(2 if read_only else 1):
+        if cancel.is_set():
+            raise ValueError("已取消。")
+        try:
+            handlers = https_handlers(urlsplit(request.full_url).netloc, limit)
+            opener = build_opener(_FixedDestination(), *handlers)
+            with opener.open(request, timeout=timeout) as response:
+                data = response.read(limit + 1)
+                length = getattr(response, "headers", {}).get("Content-Length", "")
+                if isinstance(length, str) and length.isascii() and length.isdecimal() and len(length) <= 20:
+                    expected = int(length)
+                    if len(data) <= limit and len(data) < expected:
+                        raise IncompleteRead(data, expected - len(data))
+                return data
+        except HTTPError as error:
+            error.close()
+            if read_only and not attempt and error.code in {502, 503, 504}:
+                continue
+            tips = {400: "请检查服务地址、模型及输入格式。", 401: "密钥未获认可，请检查 API Key。",
+                    403: "请检查服务商对当前账号、项目及访问来源的授权。",
+                    404: "请核对服务商的 API 基础地址及版本路径。",
+                    405: "服务未提供此接口。", 407: "代理要求身份验证，请检查代理设置。",
+                    429: "请求受限，请检查限额并稍后重试。"}
+            tip = tips.get(error.code, "请检查服务状态。")
+            if read_only and error.code in {404, 405, 501}:
+                tip += "可手填服务商提供的视觉模型名称。"
+            raise ValueError(f"{operation}返回 HTTP {error.code}。{tip}") from None
+        except (URLError, OSError, HTTPException) as error:
+            message, transient = _network_failure(error)
+            if read_only and not attempt and transient:
+                continue
+            raise ValueError(f"{operation}：{message}") from None
+        except (UnicodeError, ValueError):
+            raise ValueError(f"{operation}的地址或代理配置无效，请核对后重试。") from None
+
+
 def chat_endpoint(base):
     url = base.strip().rstrip("/")
-    parsed = urlsplit(url)
+    message = "请填写 HTTPS API 地址，密钥单独填写。"
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        raise ValueError(message) from None
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
-            or parsed.password is not None or parsed.query or parsed.fragment):
-        raise ValueError("请填写 HTTPS API 地址，密钥单独填写。")
+            or parsed.password is not None or port == 0 or "?" in url or "#" in url or "\\" in url
+            or any(character.isspace() or not character.isprintable() for character in url)):
+        raise ValueError(message)
     return url if url.endswith("/chat/completions") else url + "/chat/completions"
 
 
-def read_region(base, model, key, image, layout, cancel):
+def official_vision_models(base):
+    """Documented manual choices are scoped to the official service."""
+    try:
+        url = urlsplit(chat_endpoint(base))
+    except ValueError:
+        return ()
+    if url.hostname == "api.openai.com" and url.port in (None, 443) and url.path == "/v1/chat/completions":
+        return _OPENAI_VISION_MODELS
+    return ()
+
+
+def _vision_priority(entry, name):
+    """Prefer declared image input with text output, then plausible chat candidates."""
+    architecture = entry.get("architecture")
+    architecture = architecture if isinstance(architecture, dict) else entry
+    inputs = architecture.get("input_modalities")
+    outputs = architecture.get("output_modalities")
+    if (isinstance(inputs, list) and inputs and "image" not in inputs
+            or isinstance(outputs, list) and outputs and "text" not in outputs):
+        return -1
+    endpoints = entry.get("endpoints")
+    if isinstance(endpoints, list) and endpoints and not any(
+            isinstance(path, str) and path.endswith("/chat/completions") for path in endpoints):
+        return -1
+    slug = name.casefold().rsplit("/", 1)[-1]
+    tokens = set(re.findall(r"[a-z0-9]+", slug))
+    excluded = {"embed", "embedding", "embeddings", "rerank", "reranker", "tts", "whisper", "speech",
+                "audio", "transcribe", "transcription", "realtime", "moderation", "dall", "sora",
+                "imagen", "imagegen", "diffusion", "upscaler", "vocoder"}
+    if tokens & excluded or slug.startswith(("gpt-image", "text-to-image", "text-only")):
+        return -1
+    if isinstance(inputs, list) and "image" in inputs:
+        return 3
+    if tokens & {"vision", "vl", "vlm", "multimodal", "ocr"} or slug in ("gpt-4o-mini", "gpt-4.1-mini"):
+        return 2
+    if tokens & {"image", "images", "video", "music", "text2img", "flux", "sdxl"}:
+        return -1
+    return 1 if tokens & {"chat", "instruct"} else 0
+
+
+def list_models(base, key, cancel):
+    """Return all model IDs and an unverified image-chat suggestion, if available."""
+    endpoint = chat_endpoint(base).removesuffix("/chat/completions") + "/models"
+    key = key.strip()
+    if not key or not key.isascii() or not key.isprintable():
+        raise ValueError("请填写有效的 API Key。")
+    if cancel.is_set():
+        raise ValueError("已取消获取模型列表。")
+    request = Request(endpoint, headers={"Accept": "application/json", "Authorization": "Bearer " + key})
+    raw = _response_bytes(request, cancel, limit=_MODEL_LIST_BYTES, timeout=10, operation="模型列表")
+    if cancel.is_set():
+        raise ValueError("已取消获取模型列表。")
+    if len(raw) > _MODEL_LIST_BYTES:
+        raise ValueError("服务返回的模型列表过大，可直接填写模型名称。")
+    try:
+        entries = json.loads(raw)["data"]
+        if not isinstance(entries, list):
+            raise TypeError
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise ValueError("服务未提供兼容的模型列表，可直接填写模型名称。") from None
+    priorities = {}
+    for entry in entries:
+        name = entry.get("id") if isinstance(entry, dict) else None
+        if isinstance(name, str) and name.strip() and name.isprintable() and len(name) <= 512:
+            name = name.strip()
+            if name == key or (len(key) >= 8 and key in name):
+                continue
+            priorities[name] = max(priorities.get(name, -1), _vision_priority(entry, name))
+    # The official list commonly returns just IDs, with no modality metadata.
+    # Prefer the current aliases only when this account actually lists them.
+    preferred = tuple(name for name in official_vision_models(base)[:2] if priorities.get(name, -1) >= 0)
+    names = preferred + tuple(sorted(priorities.keys() - set(preferred), key=lambda name: (name.casefold(), name)))
+    if preferred:
+        return names, preferred[0]
+    eligible = [name for name in names if priorities[name] >= 0]
+    candidate = max(eligible, key=priorities.get, default="")
+    if len(eligible) > 1 and priorities[candidate] == 0:
+        candidate = ""
+    return names, candidate
+
+
+def read_region(base, model, key, image, layout, cancel, context=None):
     endpoint = chat_endpoint(base)
     if not model.strip() or not key.strip():
         raise ValueError("请填写视觉模型名称和 API Key。")
@@ -34,6 +191,14 @@ def read_region(base, model, key, image, layout, cancel):
               "输出 JSON 对象，rows 数组，每行含 title、level（正整数）、printed_page"
               "（正整数或 null）、box（数组 [x0,y0,x1,y1]，本行在裁图中的左、上、右、下坐标，各为 0 到 1000）。"
               "标题不含末尾引导点和印刷页。无条目时 rows 为空。栏数设置：" + layout)
+    if context is not None:
+        prompt += ("\n本图是一本书的目录原页。按连续目录中的实际层级转录本页，尤其注意跨页延续的小节。"
+                   "参考资料包含相邻已读章节和已有目录的相关行，可能有错字、错级和漏项。"
+                   "标有待核对的行请对照图中拼写、数学符号、缩进、章标题和行末页码。"
+                   "尤其区分原文标点与引导点，核实跨行标题和确实可见的漏章。"
+                   "参考行和检查提示仅供核对。逐行以本图为准，不复述上页，不为凑连续编号补写内容。"
+                   "printed_page 只填目录行中真实可见的印刷页；PDF 实际目标由本地核验。\n"
+                   + json.dumps(context, ensure_ascii=False, separators=(",", ":")))
     payload = {"model": model.strip(), "messages": [{"role": "user", "content": [
         {"type": "text", "text": prompt},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64," +
@@ -42,17 +207,7 @@ def read_region(base, model, key, image, layout, cancel):
         "Content-Type": "application/json", "Authorization": "Bearer " + key.strip()})
     if cancel.is_set():
         raise ValueError("已取消。")
-    try:
-        with build_opener(_FixedDestination()).open(request, timeout=50) as response:
-            raw = response.read(1024 * 1024 + 1)
-    except HTTPError as error:
-        tips = {400: "请检查视觉模型及图像输入格式。", 401: "密钥未获认可，请检查 API Key。",
-                403: "请检查项目权限和模型访问范围。", 404: "请检查服务地址与模型名称。",
-                429: "服务限流或额度不足，请检查配额并稍后重试。"}
-        error.close()
-        raise ValueError(f"视觉接口返回 HTTP {error.code}。{tips.get(error.code, '请检查服务状态。')}") from None
-    except (URLError, OSError, HTTPException):
-        raise ValueError("未收到视觉接口的完整响应，请检查连接。") from None
+    raw = _response_bytes(request, cancel, limit=1024 * 1024, timeout=50, operation="视觉接口")
     if cancel.is_set():
         raise ValueError("已取消，忽略返回内容。")
     if len(raw) > 1024 * 1024:

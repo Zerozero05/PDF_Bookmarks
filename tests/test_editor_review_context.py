@@ -1,5 +1,8 @@
 """Review refreshes retain browsing identity without changing the draft."""
 
+from copy import deepcopy
+import threading
+import time
 from unittest.mock import patch
 import unittest
 
@@ -52,6 +55,58 @@ class ReviewContextTests(unittest.TestCase):
         self.editor.undo()
         self.assertFalse(self.editor.draft.entries[0].confirmed)
         self.assertFalse(self.editor.draft.entries[2].confirmed)
+
+    def test_restored_draft_repairs_missing_targets_from_preview_in_one_undo(self):
+        editor = self.editor
+        editor.draft.entries[2].pdf_page = None
+        editor._refresh(2)
+        self.assertTrue(editor.save_draft())
+        self.assertTrue(editor.restore_draft())
+        self.choose(2)
+        before = self.snapshot()
+        editor.confirm_selected()
+        editor.confirm_selected()
+        self.assertFalse(self.errors)
+        self.assertFalse(editor.draft.entries[2].confirmed)
+        self.assertEqual(editor.repair_targets_button.winfo_manager(), "place")
+        editor.repair_targets_button.invoke()
+        deadline = time.monotonic() + 8
+        while editor.busy and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(.01)
+        self.assertFalse(editor.busy)
+        self.assertEqual(editor.draft.entries[2].pdf_page, 3)
+        self.assertFalse(editor.draft.entries[2].confirmed)
+        self.assertEqual(self.snapshot()["entries"][1], before["entries"][1])
+        self.assertEqual(editor.tree.selection(), ("2",))
+        self.assertEqual(editor.repair_targets_button.winfo_manager(), "")
+        editor.undo()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_cancel_background_page_repair_preserves_all_entries(self):
+        editor = self.editor
+        editor.draft.entries[2].pdf_page = None
+        editor._refresh(2)
+        before = self.snapshot()
+        release = threading.Event()
+        def resolver(baseline, **_options):
+            release.wait(4)
+            proposal = deepcopy(baseline)
+            proposal.entries[2].pdf_page = 3
+            return proposal
+        with patch("toc_generation.resolve_missing_targets", side_effect=resolver):
+            editor.repair_targets_button.invoke()
+            try:
+                self.assertTrue(editor.busy)
+                editor.cancel_operation()
+            finally:
+                release.set()
+            deadline = time.monotonic() + 5
+            while editor.busy and time.monotonic() < deadline:
+                self.root.update()
+                time.sleep(.01)
+            self.assertFalse(editor.busy)
+            self.assertEqual(self.snapshot(), before)
 
     def test_undo_move_keeps_selected_entry_identity_instead_of_numeric_row(self):
         self.choose(1)

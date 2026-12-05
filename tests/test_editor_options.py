@@ -81,6 +81,26 @@ class EditorOptionsTests(unittest.TestCase):
     def titles(self):
         return [entry.title for entry in self.editor.draft.entries]
 
+    def test_book_rules_appear_for_file_intake_or_a_selected_book(self):
+        editor = self.editor
+        editor.pdf.set("")
+        editor._toggle_source()
+        self.root.update()
+        self.assertFalse(editor.column_mode_combo.winfo_ismapped())
+        self.assertFalse(editor.section_style_combo.winfo_ismapped())
+        self.assertTrue(editor.settings_button.winfo_ismapped())
+
+        editor.source_toggle.invoke()
+        self.root.update()
+        self.assertTrue(editor.column_mode_combo.winfo_ismapped())
+        editor.column_mode_combo.set("双栏")
+        editor.pdf.set(str(self.pdf))
+        editor.source_toggle.invoke()
+        self.root.update()
+        self.assertTrue(editor.column_mode_combo.winfo_ismapped())
+        self.assertTrue(editor.section_style_combo.winfo_ismapped())
+        self.assertEqual(editor.column_mode.get(), "双栏")
+
     def test_generation_uses_layout_and_selected_numbering_and_readonly_controls(self):
         columns = self.editor.column_mode_combo
         self.assertEqual(tuple(columns["values"]), ("自动", "单栏", "双栏"))
@@ -169,7 +189,8 @@ class EditorOptionsTests(unittest.TestCase):
         for style in ("section", "preserve", "chapter_section"):
             self.choose(style)
             self.assertEqual(self.titles(), ["第一章原样", "§1.1不加空格"])
-            self.assertTrue(all(entry.confirmed for entry in self.editor.draft.entries))
+            self.assertTrue(all(not entry.confirmed and entry.confidence == "已导入"
+                                for entry in self.editor.draft.entries))
         self.assertEqual(toc.read_bytes(), original)
 
     def test_minimum_window_keeps_choices_zoom_and_save_visible(self):

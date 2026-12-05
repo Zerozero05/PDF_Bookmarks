@@ -1,10 +1,17 @@
 """Verify frozen CLI startup and onefile/portable TkDnD/OCR resources."""
 
 import hashlib
+import json
 from pathlib import Path
 import subprocess
+import tempfile
 
 from PyInstaller.archive.readers import CArchiveReader
+
+if __package__:
+    from .build_windows import TLS_POLICY
+else:
+    from build_windows import TLS_POLICY
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +27,14 @@ def verify_identity(executable, variant, entrypoint=None):
         raise RuntimeError(f"Frozen identity does not match VERSION/{variant}: {executable}")
     if entrypoint is not None and identity.get("BUILD_ENTRYPOINT") != entrypoint:
         raise RuntimeError(f"Frozen entrypoint does not match {entrypoint}: {executable}")
+    if TLS_POLICY.is_file():
+        try:
+            policy = ((Path(executable).parent / "_internal" / TLS_POLICY.name).read_bytes()
+                      if variant == "portable" else bundle.extract(TLS_POLICY.name))
+        except (KeyError, FileNotFoundError):
+            raise RuntimeError(f"Missing frozen TLS policy {TLS_POLICY.name}: {executable}") from None
+        if policy != TLS_POLICY.read_bytes():
+            raise RuntimeError(f"Frozen TLS policy differs from the build interpreter: {executable}")
     print(f"Verified embedded identity: {current} / {variant}")
     return bundle
 
@@ -67,6 +82,14 @@ def main():
     verify_identity(ROOT / "dist/portable/PDF_Bookmarks/PDF_Bookmarks.exe", "portable", "gui")
     verify_identity(ROOT / "dist/PDF_Bookmarks_CLI.exe", "single", "cli")
     verify_identity(ROOT / "dist/updater/updater.exe", "single", "updater")
+    with tempfile.TemporaryDirectory(prefix="pdf-tls-") as directory:
+        for variant in ("dist", "dist/portable/PDF_Bookmarks"):
+            report = Path(directory) / (Path(variant).name + ".json")
+            subprocess.run([str(ROOT / variant / "PDF_Bookmarks.exe"), "--check-ai", "tls", str(report)],
+                           check=True, timeout=60)
+            if json.loads(report.read_text(encoding="utf-8")) != {"action": "tls", "ok": True}:
+                raise RuntimeError(f"{variant} cannot initialize HTTPS certificate verification")
+    print("Verified HTTPS initialization inside the single-file and portable GUIs")
     if "updater.exe" not in bundle.toc:
         raise RuntimeError("Single build is missing its external updater resource")
     updater = ROOT / "dist/portable/PDF_Bookmarks/_internal/updater.exe"

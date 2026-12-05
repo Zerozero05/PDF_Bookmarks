@@ -19,7 +19,7 @@ class BookmarkError(Exception):
 @dataclass
 class Plan:
     pdf_path: Path
-    toc_path: Path
+    toc_path: Path | None
     page_count: int
     rows: list[list]
     preview: list[dict]
@@ -69,11 +69,16 @@ def _unique_keys(pairs):
 
 
 def _read_toc(path: Path, page_count: int):
-    from bookmark_destinations import label_rules, target_point
     with path.open("r", encoding="utf-8-sig") as stream:
-        root = json.load(stream, object_pairs_hook=_unique_keys)
+        return _outline_rows(json.load(stream, object_pairs_hook=_unique_keys), page_count)
+
+
+def _outline_rows(root, page_count):
+    from bookmark_destinations import label_rules, target_point
     if not isinstance(root, dict):
         raise BookmarkError("目录文件须为 JSON 对象。")
+    if root.get("format") == "pdf-bookmarks-ai-draft":
+        raise BookmarkError("这是待校对的 AI 草稿。请在「目录校对 → 编辑已有 JSON」载入，确认后保存为正式目录。")
     version = _integer(root.get("version"), "version")
     if version not in (1, 2):
         raise BookmarkError("目录文件的 version 必须为 1 或 2。")
@@ -178,12 +183,12 @@ def _check_document(document) -> None:
         raise BookmarkError("PDF 没有页面。")
 
 
-def inspect_pdf(pdf_path, toc_path) -> Plan:
-    """Validate both inputs and return a read-only preview with actual 1-based pages."""
+def inspect_pdf(pdf_path, toc_path, *, outline=None) -> Plan:
+    """Validate a JSON file or a reviewed in-memory outline against the same PDF."""
     import pymupdf
 
     pdf_path = Path(pdf_path).absolute()
-    toc_path = Path(toc_path).absolute()
+    toc_path = Path(toc_path).absolute() if toc_path is not None else None
     try:
         _check_path(pdf_path)
         original_hash = _sha256(pdf_path)
@@ -191,7 +196,10 @@ def inspect_pdf(pdf_path, toc_path) -> Plan:
             _check_document(document)
             page_count = document.page_count
             existing = document.get_toc()
-            rows, preview, labels = _read_toc(toc_path, page_count)
+            if outline is None and toc_path is None:
+                raise BookmarkError("请选择目录 JSON 或载入已校对的目录。")
+            rows, preview, labels = (_read_toc(toc_path, page_count) if outline is None
+                                     else _outline_rows(outline, page_count))
         if _sha256(pdf_path) != original_hash:
             raise BookmarkError("预览期间 PDF 已被其他程序修改，请重新预览。")
         return Plan(pdf_path, toc_path, page_count, rows, preview, existing, original_hash, labels)
@@ -237,7 +245,8 @@ def _clear_jasminum_cache(plan: Plan) -> dict:
             raise OSError("缓存是符号链接，已保留。")
         if not cache.exists():
             return result
-        if cache.resolve() == plan.toc_path.resolve() or cache.samefile(plan.toc_path):
+        if plan.toc_path is not None and (cache.resolve() == plan.toc_path.resolve()
+                or plan.toc_path.exists() and cache.samefile(plan.toc_path)):
             raise OSError("缓存文件同时是本次输入的目录 JSON，已保留。")
         cache.unlink()
         result["cache_status"] = "deleted"
@@ -248,7 +257,7 @@ def _clear_jasminum_cache(plan: Plan) -> dict:
 
 
 def write_plan(plan: Plan, existing: str = "skip", *, backup: bool = True,
-               backup_dir=None, clear_jasminum_cache: bool = False) -> dict:
+               backup_dir=None, clear_jasminum_cache: bool = False, track_pdf_revision: bool = False) -> dict:
     """Write a validated plan with optional backup and post-success cache removal.
 
     Only ``existing='replace'`` permits replacing the complete existing outline.
@@ -280,7 +289,8 @@ def write_plan(plan: Plan, existing: str = "skip", *, backup: bool = True,
                 return {"status": "skipped", "message": "已存在书签，按默认策略跳过；原 PDF 未修改。", "backup": None}
             page_xrefs = [page.xref for page in original]
             metadata = original.metadata
-        original_size = plan.pdf_path.stat().st_size
+        original_stat = plan.pdf_path.stat()
+        original_size = original_stat.st_size
         if backup:
             backup_path = _make_backup(plan, backup_dir)
         fd, temporary_name = tempfile.mkstemp(prefix=f".{plan.pdf_path.name}.bookmarks.", suffix=".tmp", dir=plan.pdf_path.parent)
@@ -309,11 +319,16 @@ def write_plan(plan: Plan, existing: str = "skip", *, backup: bool = True,
             stream.flush()
             os.fsync(stream.fileno())
         _check_source(plan)
+        if track_pdf_revision:
+            written_stat = temporary.stat()
         os.replace(temporary, plan.pdf_path)
         temporary = None
         result = {"status": "written", "message": f"已原地写入 {len(plan.rows)} 个书签。",
                   "backup": str(backup_path) if backup_path is not None else None,
                   "cache_status": "not_requested", "warnings": []}
+        if track_pdf_revision:
+            result["pdf_revisions"] = ((original_size, original_stat.st_mtime_ns),
+                                       (written_stat.st_size, written_stat.st_mtime_ns))
         if clear_jasminum_cache:
             result.update(_clear_jasminum_cache(plan))
         return result

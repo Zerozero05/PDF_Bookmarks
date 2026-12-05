@@ -51,7 +51,7 @@ class HelpMenuTests(unittest.TestCase):
         self.assertIs(self.root._pdf_help_dialog, dialog)
         editor.close()
         self.assertTrue(dialog.window.winfo_exists())
-        self.assertEqual(self.main.workspace_tabs.select(), str(self.main.main_page))
+        self.assertEqual(self.main.workspace_tabs.select(), str(self.main.editor_page))
 
     def test_settings_open_before_a_pdf_and_cancel_without_saving(self):
         tabs = self.main.workspace_tabs
@@ -72,8 +72,8 @@ class HelpMenuTests(unittest.TestCase):
         self.assertEqual(self.main.recognition_profile.credentials(), ("", "", ""))
 
     def test_shared_settings_entry_keeps_unfinished_form_across_navigation(self):
-        write, review, settings = self.main.nav_buttons
-        review.invoke()
+        settings = self.main.settings_button
+        self.main.queue_back.invoke()
         self.root.update()
         settings.invoke()
         page = self.main.recognition_settings.page
@@ -82,7 +82,7 @@ class HelpMenuTests(unittest.TestCase):
         self.root.update()
         settings.invoke()
         self.assertEqual(page.tabs.select(), str(page.pages["rules"]))
-        write.invoke()
+        self.main.view_menu.invoke("批量写入…")
         self.root.update()
         settings.invoke()
         self.root.update()
@@ -91,8 +91,246 @@ class HelpMenuTests(unittest.TestCase):
         self.assertEqual((page.layout.get(), page.tabs.select()), ("双栏", str(page.pages["rules"])))
         page.on_finish(False)
         self.root.update()
-        self.assertTrue(write.instate(["selected"]))
+        self.assertEqual(self.main.workspace_tabs.select(), str(self.main.main_page))
+        self.assertFalse(settings.instate(["selected"]))
         self.assertEqual(self.main.recognition_profile.layout, "auto")
+
+    @patch("vision_review.list_models", return_value=(("embedding-example", "vision-example"), "vision-example"))
+    def test_model_discovery_debounces_and_preserves_explicit_model_choice(self, discover):
+        self.main._show_recognition_settings()
+        page = self.main.recognition_settings.page
+        page.base.set("https://example.invalid/v1")
+        page.key.set("d")
+        page.key.set("demo")
+        self.pump(lambda: bool(page.model_field.cget("values")))
+        self.assertEqual(discover.call_count, 1)
+        self.assertEqual(discover.call_args.args[:2], ("https://example.invalid/v1", "demo"))
+        self.assertEqual(page.model.get(), "vision-example")
+        self.assertIn("示例图验证", page.status.get())
+        self.assertEqual(tuple(page.model_field.cget("values")), ("embedding-example", "vision-example"))
+        page.model_field.set("private-model-alias")
+        page.refresh_models()
+        self.pump(lambda: page._models_cancel is None)
+        self.assertEqual(page.model.get(), "private-model-alias")
+        page.apply()
+        self.assertEqual(self.main.recognition_profile.credentials(),
+                         ("https://example.invalid/v1", "private-model-alias", "demo"))
+
+    def test_model_results_from_former_address_never_repopulate_current_list(self):
+        from threading import Event
+        started, release = Event(), Event()
+        calls = []
+
+        def discover(base, key, cancel):
+            calls.append((base, key))
+            if base == "https://old.invalid":
+                started.set()
+                release.wait(5)
+                return ("stale-model",), "stale-model"
+            return ("current-model",), "current-model"
+
+        with patch("vision_review.list_models", side_effect=discover):
+            self.main._show_recognition_settings()
+            page = self.main.recognition_settings.page
+            page.base.set("https://old.invalid")
+            page.key.set("old-demo")
+            page.refresh_models()
+            try:
+                self.pump(started.is_set)
+                page.base.set("https://new.invalid")
+                self.assertEqual(page.key.get(), "")
+                self.assertTrue(page._models_cancel.is_set())
+                page.key.set("new-demo")
+                page.refresh_models()
+            finally:
+                release.set()
+            self.pump(lambda: tuple(page.model_field.cget("values")) == ("current-model",))
+            self.assertEqual(calls, [("https://old.invalid", "old-demo"), ("https://new.invalid", "new-demo")])
+            self.assertEqual(page.model.get(), "current-model")
+            page.on_finish(False)
+
+    def test_auto_select_button_replaces_existing_model_and_respects_later_edits(self):
+        from threading import Event
+        started, release = Event(), Event()
+        self.main._show_recognition_settings()
+        page = self.main.recognition_settings.page
+        page.base.set("https://example.invalid/v1")
+        page.key.set("demo")
+        page.model.set("original")
+        self.assertEqual(page.select_model_button.cget("text"), "自动选择")
+        with patch("vision_review.list_models", return_value=(("vision-next",), "vision-next")) as discover:
+            page.select_model_button.invoke()
+            self.pump(lambda: page.model.get() == "vision-next")
+            discover.assert_called_once()
+        with patch("vision_review.list_models", return_value=(("embedding-only",), "")):
+            page.select_model_button.invoke()
+            self.pump(lambda: page._models_cancel is None)
+            self.assertEqual(page.model.get(), "vision-next")
+            self.assertIn("未找到合适", page.status.get())
+
+        def delayed(_base, _key, _cancel):
+            started.set()
+            release.wait(5)
+            return ("vision-late",), "vision-late"
+
+        with patch("vision_review.list_models", side_effect=delayed):
+            page.select_model_button.invoke()
+            try:
+                self.pump(started.is_set)
+                page.model.set("typed-during-request")
+            finally:
+                release.set()
+            self.pump(lambda: page._models_cancel is None)
+            self.assertEqual(page.model.get(), "typed-during-request")
+            page.on_finish(False)
+
+    @patch("vision_review.list_models", side_effect=ValueError("服务未提供兼容的模型列表，可直接填写模型名称。"))
+    def test_saved_model_can_be_edited_and_used_after_discovery_failure(self, discover):
+        self.main.recognition_profile.save("auto", "chapter_section",
+                                          ("https://example.invalid", "saved-alias", "demo", False))
+        self.main._show_recognition_settings()
+        page = self.main.recognition_settings.page
+        self.pump(lambda: "未提供兼容" in page.status.get())
+        discover.assert_called_once()
+        self.assertEqual(page.model_field.get(), "saved-alias")
+        page.model_field.delete(0, "end")
+        page.model_field.insert(0, "new-alias")
+        page.apply()
+        self.assertEqual(self.main.recognition_profile.model, "new-alias")
+
+    def test_failed_model_refresh_keeps_live_choices_and_never_assumes_access(self):
+        self.main._show_recognition_settings()
+        page = self.main.recognition_settings.page
+        page.base.set("https://api.openai.com/v1")
+        page.key.set("fixture")
+        with patch("vision_review.list_models", side_effect=ValueError("网络超时")):
+            page.select_model_button.invoke()
+            self.pump(lambda: page._models_cancel is None)
+            self.assertEqual(tuple(page.model_field.cget("values")), ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-4.1-mini"))
+            self.assertEqual(page.model.get(), "")
+            self.assertIn("网络超时", page.status.get())
+            self.assertIn("权限待验证", page.status.get())
+        with patch("vision_review.list_models", return_value=(("my-service-model",), "my-service-model")):
+            page.select_model_button.invoke()
+            self.pump(lambda: page._models_cancel is None)
+        with patch("vision_review.list_models", side_effect=ValueError("网络超时")):
+            page.select_model_button.invoke()
+            self.pump(lambda: page._models_cancel is None)
+            self.assertEqual(tuple(page.model_field.cget("values")), ("my-service-model",))
+            self.assertEqual(page.model.get(), "my-service-model")
+            self.assertIn("上次成功", page.status.get())
+            page.base.set("https://private.invalid/v1")
+            page.key.set("other-fixture")
+            page.select_model_button.invoke()
+            self.pump(lambda: page._models_cancel is None)
+            self.assertFalse(page.model_field.cget("values"))
+            self.assertNotIn("官方参考", page.status.get())
+
+    def test_reopening_dropdown_retries_in_place_and_authoritative_empty_list_stays_empty(self):
+        from threading import Event
+        self.main._show_recognition_settings()
+        page = self.main.recognition_settings.page
+        page.base.set("https://api.openai.com/v1")
+        page.key.set("demo")
+        with patch("vision_review.list_models", side_effect=ValueError("网络超时")):
+            page.refresh_models()
+            self.pump(lambda: page._models_cancel is None)
+        page.model.set("my-alias")
+        started, release = Event(), Event()
+        def recovered(*_args):
+            started.set()
+            release.wait(5)
+            return ("gpt-6.2-astra", "account-vision"), "gpt-6.2-astra"
+        field = page.model_field
+        popup = str(field) + ".popdown"
+        with patch("vision_review.list_models", side_effect=recovered) as discover:
+            try:
+                field.tk.call("ttk::combobox::Post", field)
+                self.pump(started.is_set)
+                release.set()
+                self.pump(lambda: page._models_cancel is None)
+                self.assertTrue(field.tk.call("winfo", "ismapped", popup))
+                self.assertEqual(field.tk.call(popup + ".f.l", "get", 0, "end"), ("gpt-6.2-astra", "account-vision"))
+                self.assertEqual(page.model.get(), "my-alias")
+                self.assertIn("未在列表", page.status.get())
+                discover.assert_called_once()
+            finally:
+                release.set()
+                field.tk.call("ttk::combobox::Unpost", field)
+        with patch("vision_review.list_models", return_value=((), "")):
+            page.refresh_models(replace=True)
+            self.pump(lambda: page._models_cancel is None)
+            self.assertIn("未列出模型", page.status.get())
+        with patch("vision_review.list_models", side_effect=ValueError("网络超时")):
+            page.refresh_models()
+            self.pump(lambda: page._models_cancel is None)
+            self.assertFalse(field.cget("values"))
+            self.assertEqual(page.model.get(), "my-alias")
+
+    @patch("vision_review.list_models", return_value=(("vision-test",), "vision-test"))
+    def test_sample_result_is_invalidated_by_changing_the_model(self, _discover):
+        from threading import Event
+        started, release = Event(), Event()
+
+        def probe(_base, _model, _key, _cancel):
+            started.set()
+            release.wait(5)
+            return "旧配置测试通过"
+
+        with patch("vision_review.probe_service", side_effect=probe):
+            self.main._show_recognition_settings()
+            page = self.main.recognition_settings.page
+            page.base.set("https://example.invalid")
+            page.model.set("old")
+            page.key.set("demo")
+            page.test_service()
+            try:
+                self.pump(started.is_set)
+                page.model.set("new")
+                self.assertTrue(page._probe_cancel.is_set())
+            finally:
+                release.set()
+            self.pump(lambda: page._probe_cancel is None)
+            self.assertNotIn("旧配置测试通过", page.status.get())
+            self.assertEqual(page.model.get(), "new")
+            page.on_finish(False)
+
+    def test_settings_fields_align_between_sections_and_notices_use_available_width(self):
+        self.main._show_recognition_settings()
+        page = self.main.recognition_settings.page
+        for theme in ("light", "dark", "eye_care"):
+            self.main.theme.set(theme)
+            self.main._set_theme()
+            for section in ("service", "rules"):
+                pane = page.pages[section]
+                page.tabs.select(pane)
+                self.root.update()
+                fields = [w for w in pane.grid_slaves(column=1) if isinstance(w, (ttk.Entry, ttk.Combobox))]
+                starts = {w.winfo_rootx() for w in fields}
+                ends = {w.winfo_rootx()+w.winfo_width() for w in fields}
+                self.assertEqual(len(starts), 1)
+                self.assertEqual(len(ends), 1)
+                if section == "service":
+                    service_span = (starts, ends)
+                    self.assertEqual(page.probe_button.master.winfo_rootx(), next(iter(starts)))
+                else:
+                    self.assertEqual((starts, ends), service_span)
+                self.assertGreater(page.notes[pane].winfo_width(), next(iter(ends))-next(iter(starts)))
+            self.assertFalse(page.notice.winfo_ismapped())
+        page.status.set("需要检查服务地址。")
+        self.root.update()
+        self.assertFalse(page.notice.winfo_ismapped())
+        page.tabs.select(page.pages["service"])
+        self.root.update()
+        self.assertTrue(page.notice.winfo_ismapped())
+        self.assertEqual(page.status.get(), "需要检查服务地址。")
+        page.tabs.select(page.pages["rules"])
+        with patch.object(page.profile, "save", side_effect=OSError("无法保存目录规则")):
+            page.save_button.invoke()
+        self.root.update()
+        self.assertEqual(page.tabs.select(), str(page.pages["rules"]))
+        self.assertTrue(page.notice.winfo_ismapped())
+        self.assertEqual(page.status.get(), "无法保存目录规则")
 
     def test_default_rules_do_not_change_current_book_selection_or_page(self):
         editor = self.open_editor()
@@ -102,7 +340,7 @@ class HelpMenuTests(unittest.TestCase):
         self.root.update()
         before = (editor.draft, editor.tree.selection(), editor.preview_page.get(),
                   editor.column_mode.get(), editor.section_style.get())
-        self.main.nav_buttons[2].invoke()
+        self.main.settings_button.invoke()
         page = self.main.recognition_settings.page
         page.layout.set("双栏")
         page.numbering.set("保留识别编号")
@@ -123,7 +361,7 @@ class HelpMenuTests(unittest.TestCase):
 
     def test_top_menus_have_only_approved_entries_and_show_active_page_actions(self):
         self.assertEqual([b.cget("text") for b in self.main.command_buttons], ["编辑", "视图", "帮助"])
-        self.assertEqual(self.menu_labels(self.main.view_menu), ["外观", "界面字号", "窗口置顶", "专注模式", "恢复本页默认布局"])
+        self.assertEqual(self.menu_labels(self.main.view_menu), ["外观", "界面字号", "窗口置顶", "专注模式", "恢复本页默认布局", "批量写入…"])
         self.assertEqual(self.menu_labels(self.main.help_menu), ["操作说明与快捷键…", "自定义快捷键…", "版本与更新…"])
         self.assertFalse(hasattr(self.main, "file_menu"))
         self.assertFalse(hasattr(self.main, "review_menu"))
@@ -229,7 +467,7 @@ class HelpMenuTests(unittest.TestCase):
         self.main._set_busy(True)
         self.main._switch_workspace()
         self.assertEqual(self.main.workspace_tabs.select(), str(self.main.main_page))
-        self.assertIsNone(self.main.editor)
+        self.assertIsNone(self.main.editor.draft)
         self.main._set_busy(False)
         ids = self.load()
         self.main.file_tree.focus(ids[0])
@@ -304,7 +542,7 @@ class HelpMenuTests(unittest.TestCase):
             with self.subTest(label=label), patch.object(editor, method) as operation:
                 self.main.edit_menu.invoke(label)
                 operation.assert_called_once()
-        editor.draft_menu.invoke("暂存草稿")
+        editor.history_menu.invoke("暂存草稿")
         self.assertIn("草稿已暂存", editor.draft_status.get())
         self.assertTrue(editor.store.exists(editor.draft.pdf_path))
         with patch.object(editor.store, "save", side_effect=OSError("草稿目录不可写")):
@@ -328,12 +566,14 @@ class HelpMenuTests(unittest.TestCase):
         editor.tree.event_generate("<Return>")
         self.root.update()
         self.assertTrue(editor.draft.entries[0].confirmed)
-        next_pending = next(control for control in editor._controls
-                            if "text" in control.keys() and control.cget("text") == "下一待核对")
+        self.assertEqual(editor.next_pending_button.cget("text"), "下一疑点")
         editor.confirmed.set(False)
         editor.update_entry()
+        editor.filter_mode.set("待确认")
+        editor._filter_changed()
+        self.assertEqual(editor.next_pending_button.cget("text"), "下一待核对")
         editor.clear_selection()
-        next_pending.invoke()
+        editor.next_pending_button.invoke()
         self.root.update()
         self.assertEqual(editor.tree.selection(), ("0",))
 

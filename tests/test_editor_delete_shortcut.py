@@ -40,8 +40,10 @@ class DeleteShortcutTests(unittest.TestCase):
         self.question_patch = patch.object(toc_editor.messagebox, "askyesno", return_value=True)
         self.question = self.question_patch.start()
         self.callback = Mock()
+        settings_path = self.folder / "settings.json"
+        profile = toc_editor.RecognitionPreferences(config_manager.load_config(settings_path), settings_path)
         self.editor = toc_editor.open_editor(self.root, self.executor, self.pdf,
-            on_settings_changed=self.callback, draft_dir=self.folder / "drafts")
+            on_settings_changed=self.callback, draft_dir=self.folder / "drafts", recognition_profile=profile)
         self.editor.window.geometry("1000x720+20000+20000")
         self.editor.auto_save.set(False)
         self.load()
@@ -126,12 +128,15 @@ class DeleteShortcutTests(unittest.TestCase):
 
     def test_preference_disables_batch_question_and_persists_through_existing_config(self):
         self.assertTrue(self.editor.confirm_multi_delete.get())
-        self.editor.draft_menu.invoke("删除多个目录项前询问")
+        self.editor._open_settings("rules")
+        settings_page = self.editor._local_settings.page
+        settings_page.confirm_multi_delete.set(False)
+        settings_page.auto_save.set(False)
+        settings_page.apply()
         self.assertFalse(self.editor.confirm_multi_delete.get())
         updates = self.callback.call_args.args[0]
         self.assertIs(updates["editor_confirm_multi_delete"], False)
         settings = self.folder / "settings.json"
-        config_manager.save_config(updates, settings)
         reopened = config_manager.load_config(settings)
         self.assertFalse(reopened["editor_confirm_multi_delete"])
         self.assertEqual(config_manager.read_config(settings)["schema"], 1)
@@ -229,17 +234,22 @@ class DeleteShortcutTests(unittest.TestCase):
         self.question.assert_not_called()
 
     def test_compact_menus_keep_draft_add_move_and_preview_actions(self):
+        for menu in (self.editor.entry_menu, self.editor.draft_menu, self.editor.context_menu,
+                     self.editor.preview_location_menu.master):
+            choices = [i for i in range(menu.index("end") + 1) if menu.type(i) != "separator"]
+            self.assertLessEqual(len(choices), 5)
         self.choose(1)
         self.editor.entry_menu.invoke("添加")
         self.assertEqual(self.editor.draft.entries[2].title, "新书签")
-        self.editor.entry_menu.invoke("下移")
+        self.editor.entry_move_menu.invoke("下移")
         self.assertEqual(self.editor.draft.entries[3].title, "新书签")
-        self.editor.entry_menu.invoke("上移")
+        self.editor.entry_move_menu.invoke("上移")
         self.assertEqual(self.editor.draft.entries[2].title, "新书签")
-        self.editor.draft_menu.invoke("暂存草稿")
+        self.editor.history_menu.invoke("暂存草稿")
         self.assertTrue(self.editor.store.exists(self.pdf))
-        for menu, names in ((self.editor.draft_menu, ("恢复草稿",)),
-                            (self.editor.preview_location_menu, ("目录页", "原目录行", "清除此页设置")),
+        for menu, names in ((self.editor.history_menu, ("恢复草稿",)),
+                            (self.editor.preview_location_menu, ("目录页", "原目录行")),
+                            (self.editor.region_menu, ("清除此页设置",)),
                             (self.editor.preview_fit_menu, ("适合宽度", "整页"))):
             for label in names:
                 self.assertTrue(menu.entrycget(label, "command"), label)
@@ -292,9 +302,9 @@ class DeleteShortcutTests(unittest.TestCase):
         self.editor.set_selected_expanded(False)
         self.assertTrue(self.editor.tree.item("0", "open"))
         self.editor._set_busy(False)
-        self.editor.entry_menu.invoke("折叠所选目录项")
+        self.editor.entry_selection_menu.invoke("折叠所选目录项")
         self.assertFalse(self.editor.tree.item("0", "open"))
-        self.editor.entry_menu.invoke("展开所选目录项")
+        self.editor.entry_selection_menu.invoke("展开所选目录项")
         self.assertTrue(self.editor.tree.item("0", "open"))
 
     def test_plus_minus_in_entry_remain_text_input_without_changing_tree_state(self):

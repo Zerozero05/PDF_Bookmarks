@@ -157,6 +157,7 @@ class GuiWindowTests(unittest.TestCase):
         root = TkinterDnD.Tk()
         root.withdraw()
         window = self.gui.BookmarkWindow(root, settings_path=self.settings_path)
+        window.open_write_queue()
         self.windows.append((root, window))
         root.update_idletasks()
         return root, window
@@ -261,34 +262,18 @@ class GuiWindowTests(unittest.TestCase):
         self.window._handle_drop_paths([first, first_toc, second, second_toc])
         second_iid, _ = self.item_for_pdf(second)
         self.window.file_tree.selection_set(second_iid)
-        with patch("toc_editor.open_editor", return_value=None) as opened:
-            self.window._open_editor()
-            opened.assert_called_once_with(self.root, self.window.executor, pdf_path=second,
-                                            toc_path=second_toc, on_saved=self.window._editor_saved,
-                                            editor_settings=self.window.editor_settings,
-                                            on_settings_changed=self.window._editor_settings_changed,
-                                            draft_dir=self.settings_path.parent / "editor_drafts",
-                                            host=self.window.editor_page, on_closed=self.window._editor_closed,
-                                           task_guard=self.window._editor_task_blocked,
-                                           theme_var=self.window.theme, on_theme_changed=self.window._set_theme,
-                                           topmost_var=self.window.topmost, focus_var=self.window.focus_mode,
-                                           recognition_profile=self.window.recognition_profile,
-                                           open_settings=self.window._show_recognition_settings)
-            opened.reset_mock()
-            self.window._open_editor(True)
-            opened.assert_called_once_with(self.root, self.window.executor, pdf_path=second,
-                                            toc_path=None, on_saved=self.window._editor_saved,
-                                            editor_settings=self.window.editor_settings,
-                                            on_settings_changed=self.window._editor_settings_changed,
-                                            draft_dir=self.settings_path.parent / "editor_drafts",
-                                            host=self.window.editor_page, on_closed=self.window._editor_closed,
-                                            task_guard=self.window._editor_task_blocked,
-                                            theme_var=self.window.theme, on_theme_changed=self.window._set_theme,
-                                            topmost_var=self.window.topmost, focus_var=self.window.focus_mode,
-                                            recognition_profile=self.window.recognition_profile,
-                                            open_settings=self.window._show_recognition_settings)
+        editor = self.window.editor
+        self.window._open_editor()
+        self.pump(lambda: not editor.busy and editor.draft is not None)
+        self.assertIs(self.window.editor, editor)
+        self.assertIs(editor.executor, self.window.executor)
+        self.assertIs(editor.book_workspace, self.window.book_workspace)
+        self.assertEqual((Path(editor.pdf.get()), editor._loaded_json), (second, second_toc))
+        self.window.open_write_queue()
+        self.window._open_editor(True)
+        self.assertEqual((Path(editor.pdf.get()), editor.json.get(), editor.mode), (second, "", "generate"))
 
-    def test_saved_generated_json_retains_batch_and_previews_without_writing(self):
+    def test_saved_generated_json_retains_batch_and_waits_for_explicit_preview(self):
         first, first_toc = self.pdf_pair()
         second = self.folder / "PDF 文件" / "新生成 第二本.pdf"
         make_pdf(second)
@@ -299,6 +284,9 @@ class GuiWindowTests(unittest.TestCase):
         self.window.clear_cache.set(True)
         make_toc(second_toc)
         self.window._editor_saved(second, second_toc)
+        self.assertFalse(self.window.busy)
+        self.assertFalse(self.item_for_pdf(second)[1]["ready"])
+        self.window._preview()
         self.pump(lambda: not self.window.busy)
         self.assertEqual(len(self.window.plans), 2)
         _, item = self.item_for_pdf(second)
@@ -482,6 +470,10 @@ class GuiWindowTests(unittest.TestCase):
         with pymupdf.open(first) as document:
             self.assertEqual(document.get_toc(), [[1, "第二页书签", 2]])
         self.assertNotEqual(first.read_bytes(), original[first])
+        stored = self.window.book_workspace.db.execute(
+            "SELECT pdf,writing FROM books JOIN book_steps ON book_id=id")
+        self.assertEqual({Path(path): state for path, state in stored},
+                         {first: "已写入", second: "已预览", missing: "待补目录", failed: "预览失败"})
         for pdf in (second, missing, failed):
             self.assertEqual(pdf.read_bytes(), original[pdf])
 

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from config_manager import (DEFAULT_CONFIG, load_config, sanitize_settings,
                             save_config, settings_path)
+from session_cache import document_path
 
 
 SETTINGS_DEFAULTS = DEFAULT_CONFIG
@@ -136,7 +137,7 @@ def dropped_pairs(paths) -> list[tuple[Path, Path | None]]:
     """
     pdfs, jsons, seen = [], [], set()
     for value in paths:
-        path = Path(value).expanduser().absolute()
+        path = document_path(value)
         if path.is_dir() or path.suffix.lower() not in {".pdf", ".json"}:
             continue
         key = _path_key(path)

@@ -40,6 +40,8 @@ DEFAULT_CONFIG = {
     "editor_geometry": "1240x900",
     "editor_topmost": False,
     "editor_confirm_multi_delete": True,
+    "editor_require_confirmation": False,
+    "editor_auto_save": True,
     "focus_mode": False,
     "main_focus_mode": False,
     "editor_focus_mode": False,
@@ -51,6 +53,9 @@ DEFAULT_CONFIG = {
     "editor_column_widths": {},
     "editor_shortcuts": {},
     "recognition_layout": "auto",
+    "recognition_open_bookmarks": True,
+    "ai_prioritize_issues": True,
+    "editor_default_view": "table",
     "recognition_numbering": "chapter_section",
     "vision_endpoint": "",
     "vision_model": "",
@@ -114,6 +119,8 @@ def sanitize_settings(settings) -> dict:
                 result[name] = value
             continue
         if type(value) is not type(default):
+            continue
+        if name == "editor_default_view" and value not in {"table", "tree"}:
             continue
         if name == "recognition_layout" and value not in {"auto", "single", "double"}:
             continue

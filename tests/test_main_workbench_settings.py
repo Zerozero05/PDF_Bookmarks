@@ -101,16 +101,16 @@ class WorkbenchMainTests(unittest.TestCase):
         self.assertEqual(self.main.pending_editor_saves, [second])
         self.assertEqual(len(self.main.items), 1)
         self.main.events.put(("preview_done", []))
-        self.pump(lambda: not self.main.busy and len(self.main.plans) == 2)
+        self.pump(lambda: not self.main.busy and not self.main.pending_editor_saves)
         self.assertEqual(self.main.pending_editor_saves, [])
         self.assertEqual({item["pdf_path"]: item["toc_path"] for item in self.main.items.values()},
-                         {first[0]: first[1], second[0]: second[1]})
+                         {first[0]: first[1]})
+        self.assertEqual(self.main.toc_overrides[self.main._key(second[0])], second[1])
 
     def test_main_passes_workbench_preferences_and_callback(self):
-        with patch("toc_editor.open_editor", return_value=None) as opened:
-            self.main._open_editor()
-        self.assertEqual(opened.call_args.kwargs["editor_settings"], self.main.editor_settings)
-        self.assertEqual(opened.call_args.kwargs["on_settings_changed"], self.main._editor_settings_changed)
+        self.assertEqual(self.main.editor.editor_settings, self.main.editor_settings)
+        self.assertEqual(self.main.editor.on_settings_changed, self.main._editor_settings_changed)
+        self.assertIs(self.main.editor.output_host, self.main)
 
 
 if __name__ == "__main__":

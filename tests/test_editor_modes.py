@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 from tkinter import ttk
@@ -70,6 +71,7 @@ class DirectoryWorkbenchTests(unittest.TestCase):
             gc.collect()
 
     def open(self, **kwargs):
+        kwargs.setdefault("draft_dir", self.folder / "drafts")
         self.editor = toc_editor.open_editor(self.root, self.executor, **kwargs)
         self.editor.window.geometry("1240x900+32000+32000")
         self.root.update_idletasks()
@@ -102,28 +104,25 @@ class DirectoryWorkbenchTests(unittest.TestCase):
         self.assertNotIn("编辑目录 JSON…", texts)
         self.assertNotIn("PDF_Bookmarks", texts)
         self.assertFalse(hasattr(self.main, "directory_button"))
-        self.assertEqual([button.cget("text") for button in self.main.nav_buttons],
-                         ["书签写入", "目录校对", "识别设置"])
-        self.assertTrue(all(button.winfo_ismapped() for button in self.main.nav_buttons))
+        self.assertTrue(self.main.settings_button.winfo_ismapped())
+        self.assertNotIn("书签写入", texts)
+        self.assertNotIn("目录校对", texts)
+        self.assertIn("批量写入…", texts)
         self.assertEqual([self.main.workspace_tabs.tab(tab, "text")
                           for tab in self.main.workspace_tabs.tabs()],
-                         ["主界面 · 预览与写入", "目录工作台 · 生成与编辑"])
-        self.assertIsNone(self.main.editor)
-        self.main.nav_buttons[1].invoke()
-        self.root.update()
+                         ["目录工作台", "批量写入"])
         self.assertIsNotNone(self.main.editor)
-        self.assertTrue(self.main.nav_buttons[1].instate(["selected"]))
+        self.assertEqual(self.main.workspace_tabs.select(), str(self.main.editor_page))
         self.assertTrue(self.main.editor.window.winfo_ismapped())
 
     def test_empty_main_entry_opens_workbench_without_file_dialog(self):
         self.main = bookmarks_gui.BookmarkWindow(self.root, settings_path=self.folder / "settings.json")
-        with patch.object(bookmarks_gui.filedialog, "askopenfilename") as choose, \
+        with patch.object(bookmarks_gui.filedialog, "askopenfilenames") as choose, \
                 patch.object(toc_editor, "open_editor", return_value=None) as opened:
             self.main._open_editor()
         choose.assert_not_called()
-        opened.assert_called_once()
-        self.assertIsNone(opened.call_args.kwargs["pdf_path"])
-        self.assertIsNone(opened.call_args.kwargs["toc_path"])
+        opened.assert_not_called()
+        self.assertEqual((self.main.editor.pdf.get(), self.main.editor.json.get()), ("", ""))
 
     def test_generate_and_edit_share_one_window_with_distinct_source_tabs(self):
         editor = self.open(pdf_path=self.pdf)
@@ -177,9 +176,46 @@ class DirectoryWorkbenchTests(unittest.TestCase):
         self.spin(lambda: editor.draft is not None and not editor.busy)
         self.assertEqual(editor.draft.entries[0].title, "第一章 原标题")
 
+    def test_single_pdf_opens_its_sidecar_and_tracks_the_original_save_path(self):
+        sidecar = self.pdf.with_suffix(".toc.json")
+        sidecar.write_bytes(self.original_json)
+        editor = self.open(pdf_path=self.pdf)
+        self.spin(lambda: editor.draft is not None)
+        self.assertEqual(editor.mode, "edit")
+        self.assertEqual(editor._loaded_json, sidecar)
+        self.assertEqual(editor._save_target(), sidecar)
+        self.assertEqual(editor.draft.entries[0].title, "第一章 原标题")
+        self.assertEqual(sidecar.read_bytes(), self.original_json)
+
+    def test_manual_generation_takes_priority_while_the_sidecar_is_still_loading(self):
+        sidecar = self.pdf.with_suffix(".toc.json")
+        sidecar.write_bytes(self.original_json)
+        entered, release = threading.Event(), threading.Event()
+        read = toc_editor.load_draft
+        def delayed(*args, **kwargs):
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("Manual recognition did not start in time")
+            return read(*args, **kwargs)
+        chosen = Draft(self.pdf, 4, [DraftEntry(1, "手动识别结果", 1, 2)], [1], None, "OCR", [])
+        with patch.object(toc_editor, "load_draft", side_effect=delayed), \
+                patch.object(toc_editor, "generate_toc", return_value=chosen) as generate:
+            try:
+                editor = self.open(pdf_path=self.pdf)
+                self.spin(entered.is_set)
+                self.assertFalse(editor.busy)
+                editor.generate()
+                self.assertTrue(editor.busy)
+            finally:
+                release.set()
+            self.spin(lambda: editor.draft is chosen and not editor.busy)
+        generate.assert_called_once()
+        self.assertIsNone(editor._loaded_json)
+        self.assertEqual(sidecar.read_bytes(), self.original_json)
+
     def test_browsing_pdf_after_json_auto_imports(self):
         editor = self.open(toc_path=self.toc, mode="edit")
-        with patch.object(toc_editor.filedialog, "askopenfilename", return_value=str(self.pdf)):
+        with patch.object(toc_editor.filedialog, "askopenfilenames", return_value=(str(self.pdf),)):
             editor._choose_pdf()
         self.spin(lambda: editor.draft is not None and not editor.busy)
         self.assertEqual(Path(editor.draft.pdf_path), self.pdf)
@@ -245,7 +281,7 @@ class DirectoryWorkbenchTests(unittest.TestCase):
         self.assertEqual(Path(editor.json.get()), self.toc)
         self.assertEqual(editor.draft.entries[0].title, "第一章 原标题")
 
-    def test_multiple_pdf_drop_refuses_without_replacing_edited_draft(self):
+    def test_multiple_pdf_drop_registers_without_replacing_edited_draft(self):
         editor = self.open(pdf_path=self.pdf, toc_path=self.toc)
         self.spin(lambda: editor.draft is not None and not editor.busy)
         draft = editor.draft
@@ -254,7 +290,11 @@ class DirectoryWorkbenchTests(unittest.TestCase):
         other = self.folder / "其他 图书.pdf"
         other.write_bytes(self.pdf.read_bytes())
         event = SimpleNamespace(data=" ".join("{" + str(path) + "}" for path in (other, self.pdf)))
-        self.assertEqual(editor._on_drop(event), REFUSE_DROP)
+        self.assertEqual(editor._on_drop(event), COPY)
+        rows = editor.book_workspace.db.execute("SELECT pdf FROM books").fetchall()
+        self.assertEqual({Path(row[0]) for row in rows}, {other, self.pdf})
+        self.assertIs(editor.draft, draft)
+        self.assertTrue(editor._handle_drop_paths([self.pdf]))
         self.assertIs(editor.draft, draft)
         self.assertEqual(editor.draft.entries[0].title, "保留未保存的修改")
         self.assertEqual(Path(editor.pdf.get()), self.pdf)

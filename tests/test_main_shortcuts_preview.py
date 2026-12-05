@@ -43,6 +43,7 @@ class MainShortcutsPreviewTests(unittest.TestCase):
         self.errors = []
         self.root.report_callback_exception = lambda *error: self.errors.append(error)
         self.main = BookmarkWindow(self.root, settings_path=self.settings)
+        self.main.open_write_queue()
         self.root.maxsize(2000, 1400)
         self.root.geometry("1100x860+10000+10000")
         self.root.deiconify()
@@ -182,7 +183,7 @@ class MainShortcutsPreviewTests(unittest.TestCase):
         self.assertTrue(self.main._removed_files)
         before = (self.main.mode.get(), list(self.main.plans), set(self.main._removed_files),
                   self.main.workspace_tabs.select(), list(self.main.items))
-        with patch("bookmarks_gui.filedialog.askopenfilename", return_value="") as picker:
+        with patch("bookmarks_gui.filedialog.askopenfilenames", return_value=()) as picker:
             try:
                 self.pdf_browse_button().invoke()
                 picker.assert_called_once()
@@ -218,7 +219,7 @@ class MainShortcutsPreviewTests(unittest.TestCase):
         self.main.file_tree.selection_set(ids[1])
         self.main._remove_selected_files()
         self.assertTrue(self.main._removed_files)
-        with patch("bookmarks_gui.filedialog.askopenfilename", return_value=str(self.pdfs[1])) as picker:
+        with patch("bookmarks_gui.filedialog.askopenfilenames", return_value=(str(self.pdfs[1]),)) as picker:
             try:
                 self.pdf_browse_button().invoke()
                 picker.assert_called_once()

@@ -141,10 +141,12 @@ class EditorPolishTests(unittest.TestCase):
         self.assertFalse(self.editor.empty_directory.winfo_manager())
         self.choose(0, 2)
         self.assertIn("已选 2", self.editor.summary.get())
-        self.assertIn("已确认 2/4", self.editor.summary.get())
-        self.assertIn("待核对 2", self.editor.summary.get())
+        self.assertIn("目录 4 项", self.editor.summary.get())
+        self.assertIn("已确认 2/4", self.editor._summary_tip.text)
+        self.assertIn("待核对 2", self.editor._summary_tip.text)
         self.editor.clear_selection()
-        self.assertIn("已选 0", self.editor.summary.get())
+        self.assertIn("已选 0", self.editor._summary_tip.text)
+        self.assertNotIn("已选", self.editor.summary.get())
         before = self.snapshot()
         self.editor.search_text.set("not-present")
         self.editor._filter_changed()
@@ -223,7 +225,7 @@ class EditorPolishTests(unittest.TestCase):
         self.editor.region_menu.invoke("框选目录区域")
         self.assertEqual(self.editor.region_tool.get(), "框选目录区域")
         self.assertIn("拖出识别区域", self.editor.preview_status.get())
-        self.assertEqual(self.editor.preview_location_menu.entrycget("清除此页设置", "state"), "normal")
+        self.assertEqual(self.editor.region_menu.entrycget("清除此页设置", "state"), "normal")
 
 
 if __name__ == "__main__":

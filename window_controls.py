@@ -167,7 +167,8 @@ class TitlebarPin:
         bounds = (left - width, top, width, height)
         if bounds == self._bounds and self.popup.state() != "withdrawn":
             return
-        self.popup.geometry(f"{width}x{height}")
+        if self._bounds is None or self._bounds[2:] != bounds[2:]:
+            self.popup.geometry(f"{width}x{height}")
         if self.popup.state() == "withdrawn":
             self.popup.deiconify()
         self.native.move(bounds)

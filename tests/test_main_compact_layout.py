@@ -24,6 +24,7 @@ class MainCompactLayoutTests(unittest.TestCase):
         self.errors = []
         self.root.report_callback_exception = lambda *error: self.errors.append(error)
         self.main = BookmarkWindow(self.root, settings_path=self.settings)
+        self.main.open_write_queue()
         self.root.geometry("1000x760+10000+10000")
         self.root.deiconify()
         self.root.update()
@@ -95,7 +96,7 @@ class MainCompactLayoutTests(unittest.TestCase):
         self.main.backup.set(True)
         self.assertTrue(all(str(widget.cget("state")) == "normal" for widget in self.main.backup_widgets))
 
-    def test_editor_menu_preference_persists_through_main_and_editor_reopen(self):
+    def test_review_preferences_apply_only_on_save_and_persist_through_editor_reopen(self):
         self.main.backup.set(False)
         self.main.backup_dir.set(str(Path(self.temporary.name) / "保留的备份目录"))
         self.main.clear_cache.set(True)
@@ -109,12 +110,27 @@ class MainCompactLayoutTests(unittest.TestCase):
         self.root.update()
         first = self.main.editor
         self.assertTrue(first.confirm_multi_delete.get())
-        first.draft_menu.invoke("删除多个目录项前询问")
+        self.main._show_recognition_settings("rules")
+        page = self.main.recognition_settings.page
+        page.confirm_multi_delete.set(False)
+        page.auto_save.set(False)
+        page.on_finish(False)
+        self.assertTrue(first.confirm_multi_delete.get())
+        self.assertTrue(first.auto_save.get())
+        self.main._show_recognition_settings("rules")
+        page = self.main.recognition_settings.page
+        self.assertTrue(page.confirm_multi_delete.get())
+        self.assertTrue(page.auto_save.get())
+        page.confirm_multi_delete.set(False)
+        page.auto_save.set(False)
+        page.save_button.invoke()
         self.root.update()
         self.assertFalse(first.confirm_multi_delete.get())
+        self.assertFalse(first.auto_save.get())
         self.assertFalse(self.main.editor_settings["editor_confirm_multi_delete"])
         saved = load_settings(self.settings)
         self.assertFalse(saved["editor_confirm_multi_delete"])
+        self.assertFalse(saved["editor_auto_save"])
         self.assertEqual({key: saved[key] for key in unchanged},
                          {key: previous[key] for key in unchanged})
         first.close()
@@ -125,6 +141,7 @@ class MainCompactLayoutTests(unittest.TestCase):
         reopened = self.main.editor
         self.assertIsNot(reopened, first)
         self.assertFalse(reopened.confirm_multi_delete.get())
+        self.assertFalse(reopened.auto_save.get())
         persisted = load_settings(self.settings)
         self.assertFalse(persisted["editor_confirm_multi_delete"])
         self.assertEqual({key: persisted[key] for key in unchanged},

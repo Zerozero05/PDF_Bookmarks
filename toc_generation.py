@@ -9,8 +9,9 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass, field
-from functools import wraps
+from functools import lru_cache, wraps
 import json
 import os
 from pathlib import Path
@@ -197,40 +198,58 @@ def apply_mapping(draft, mapping):
             entry.note = "已按指定映射计算，请核对目标页。" if target else "此印刷页码未被映射覆盖或目标超出 PDF；请校正。"
 
 
-def to_toc(draft):
-    """Serialize only confirmed entries into the existing, strict TOC schema."""
+class OutlineEntryError(BookmarkError):
+    def __init__(self, index, message):
+        super().__init__(f"第 {index + 1} 项：{message}")
+        self.index = index
+
+
+def _output_node(entry, previous, page_count, mapping, keep_printed, require_confirmation):
+    level = _integer(entry.level, "层级", positive=True)
+    if level > previous + 1:
+        raise BookmarkError("层级跳级，首项须为 1，后续最多增加一级。")
+    if not isinstance(entry.title, str) or not entry.title.strip() or "\x00" in entry.title:
+        raise BookmarkError("标题不能为空或包含空字符。")
+    if entry.pdf_page is None:
+        raise BookmarkError("目标页未知，请填写 PDF 实际页或补全定位。")
+    target = _integer(entry.pdf_page, "PDF 实际页", positive=True)
+    if target > page_count:
+        raise BookmarkError(f"目标超出 PDF 的 {page_count} 页。")
+    printed = entry.printed_page
+    if printed is not None:
+        _integer(printed, "印刷页码", positive=True)
+    node = {"title": entry.title.strip()}
+    if printed is not None and mapping is not None and _mapped(printed, mapping) == target:
+        node["page"] = printed
+    else:
+        node["pdf_page"] = target
+        if printed is not None and keep_printed:
+            node["printed_page"] = printed
+    if entry.target_point is not None:
+        from bookmark_destinations import target_point
+        node["target_point"] = list(target_point(entry.target_point))
+    if require_confirmation and entry.confirmed is not True:
+        raise BookmarkError("尚未确认，请核对后按 Enter。")
+    return node
+
+
+def to_toc(draft, *, require_confirmation=True):
+    """Serialize valid destinations. Manual review is an independent output policy."""
     if not draft.entries:
         raise BookmarkError("目录为空，请先识别或添加条目。")
     mapping = _mapping(draft.mapping, draft.page_count) if draft.mapping is not None else None
     roots, parents = [], []
     previous = 0
     extended = draft.page_labels is not None or any(e.target_point is not None for e in draft.entries)
-    has_extras = extended
-    for index, entry in enumerate(draft.entries, 1):
-        level = _integer(entry.level, f"第 {index} 项层级", positive=True)
-        if level > previous + 1:
-            raise BookmarkError(f"第 {index} 项层级跳级；首项须为 1，后续最多增加一级。")
-        if not isinstance(entry.title, str) or not entry.title.strip() or "\x00" in entry.title:
-            raise BookmarkError(f"第 {index} 项标题不能为空或包含空字符。")
-        target = _integer(entry.pdf_page, f"第 {index} 项 PDF 页", positive=True)
-        if target > draft.page_count:
-            raise BookmarkError(f"第 {index} 项目标超出 PDF 的 {draft.page_count} 页。")
-        if entry.confirmed is not True:
-            raise BookmarkError(f"第 {index} 项“{entry.title}”尚未确认，请校对后确认。")
-        printed = entry.printed_page
-        if printed is not None:
-            _integer(printed, f"第 {index} 项印刷页码", positive=True)
-        node = {"title": entry.title.strip()}
-        if printed is not None and mapping is not None and _mapped(printed, mapping) == target:
-            node["page"] = printed
-        else:
-            node["pdf_page"] = target
-            if printed is not None and (has_extras or draft.preserve_printed_pages):
-                node["printed_page"] = printed
-                extended = True
-        if entry.target_point is not None:
-            from bookmark_destinations import target_point
-            node["target_point"] = list(target_point(entry.target_point))
+    keep_printed = extended or draft.preserve_printed_pages
+    for index, entry in enumerate(draft.entries):
+        try:
+            node = _output_node(entry, previous, draft.page_count, mapping, keep_printed, require_confirmation)
+        except (BookmarkError, ValueError) as error:
+            raise OutlineEntryError(index, str(error)) from error
+        level = entry.level
+        if "printed_page" in node:
+            extended = True
         parents = parents[:level - 1]
         if level == 1:
             roots.append(node)
@@ -248,7 +267,7 @@ def to_toc(draft):
     return result
 
 
-def save_toc(draft, path):
+def save_toc(draft, path, *, require_confirmation=True, expected_revision=None):
     """Validate a temporary JSON, then atomically save it; never write the PDF."""
     path = Path(path).expanduser().absolute()
     if path.suffix.lower() != ".json" or path.name.casefold() == "jasminum-outline.json":
@@ -261,7 +280,7 @@ def save_toc(draft, path):
         with path.open("rb") as stream:
             if stream.read(1024).lstrip().startswith(b"%PDF-"):
                 raise BookmarkError("输出文件实际包含 PDF；不能覆盖，请选择新的 JSON 文件名。")
-    data = to_toc(draft)
+    data = to_toc(draft, require_confirmation=require_confirmation)
     temporary = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -274,6 +293,8 @@ def save_toc(draft, path):
         plan = inspect_pdf(draft.pdf_path, temporary)
         if plan.page_count != draft.page_count:
             raise BookmarkError("PDF 页数已变化，请重新识别。")
+        if expected_revision is not None and pdf_identity(draft.pdf_path)[1:] != expected_revision:
+            raise BookmarkError("PDF 自载入后已经改变，请重新载入后保存目录。")
         os.replace(temporary, path)
         return path
     finally:
@@ -281,11 +302,16 @@ def save_toc(draft, path):
             temporary.unlink(missing_ok=True)
 
 
-def load_draft(pdf_path, toc_path):
+def load_draft(pdf_path, toc_path, *, trust_imported=True):
+    if Path(toc_path).name.casefold().endswith(".ai-draft.json"):
+        from document_review_ui import load_candidate
+        candidate = load_candidate(pdf_path, toc_path)
+        if candidate is not None:
+            return candidate
     plan = inspect_pdf(pdf_path, toc_path)
     with Path(toc_path).open(encoding="utf-8-sig") as stream:
         data = json.load(stream)
-    entries = [DraftEntry(row["level"], row["title"], row["printed_page"], row["pdf_page"], "已导入", "来自已校验的 JSON。", True,
+    entries = [DraftEntry(row["level"], row["title"], row["printed_page"], row["pdf_page"], "已导入", "来自已校验的 JSON。", trust_imported,
                           target_point=row.get("target_point")) for row in plan.preview]
     return Draft(plan.pdf_path, plan.page_count, entries, [], data.get("mapping"), "导入 JSON", [], page_labels=plan.page_labels,
                  preserve_printed_pages=data.get("version") == 2)
@@ -502,6 +528,7 @@ def _heading_number(text):
 
 
 _TITLE_NUMERAL = r"[\d一二三四五六七八九十百零〇]+"
+_NUMBER_END_DOT = re.compile(r"^((?:§\s*)?\d+(?:\s*[.．]\s*\d+)+)[.．](?:\s+(?=\S)|(?=[\u3400-\u9fff]))")
 _TITLE_PREFIX = re.compile(rf"^(?:第\s*{_TITLE_NUMERAL}\s*(?:小节|章|节|篇|部|卷)|"
                         rf"(?:chapter|part)\s+(?:[\divxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)\b|"
                         rf"(?:section\s+|sec\.\s*)\d+(?:\s*[.．]\s*\d+)*(?![\d.．])|"
@@ -553,7 +580,13 @@ def section_titles(draft, style="chapter_section", *, source_titles=None):
         return [entry.title for entry in draft.entries]
     if len(sources) != len(draft.entries) or any(not isinstance(title, str) for title in sources):
         raise BookmarkError("原始标题与当前目录条目不一致，请重新识别后再选择编号方式。")
-    titles = [_spaced_generated_title(title) for title in sources]
+    titles = []
+    for entry, title in zip(draft.entries, sources):
+        if style == "chapter_section" and entry.level > 1:
+            # A final separator in "1.2. Title" is distinct from the dots in
+            # the section number and from punctuation in the title itself.
+            title = _NUMBER_END_DOT.sub(r"\1 ", title, count=1)
+        titles.append(_spaced_generated_title(title))
     if style == "preserve":
         return titles
     chapter, chapter_level, sequence, reserved = None, 0, 0, set()
@@ -752,6 +785,26 @@ def _parse(lines, *, layout=None, sources=None):
             # An unnumbered wrap must reach well into its own confirmed column
             # and have a close, aligned continuation with an actual printed page.
             following = lines[index+1] if index+1 < len(lines) else None
+            # A chapter name can end in leaders even when its page number is
+            # missing from the text layer. Keep both lines and their geometry.
+            if pending and _CHAPTER.fullmatch(pending) and not labelled and _level(raw) == 1:
+                height = max(line.height, pending_line.height)
+                leaders = re.search(r"[.．·…⋯_](?:\s*[.．·…⋯_]){2,}\s*$", raw)
+                next_section = (following is not None and following.column == line.column
+                                and _level(following.text.strip()) > 1)
+                name = _clean(raw)
+                if (name and any(c.isalpha() for c in name) and not _ROOT.match(name)
+                        and not _FRONT.match(name) and not _LEVEL_ROOT.match(name)
+                        and 0 < line.y - pending_line.y <= 2 * height
+                        and abs(line.x - pending_x) <= 2 * height and (leaders or next_section)):
+                    parsed.append((pending + " " + name, None, min(line.score, pending_line.score), ""))
+                    if layout is not None:
+                        layout.append((line.column, pending_x, line.left, line.right))
+                    if sources is not None:
+                        sources.append(tuple(Rect(pending_rect) | Rect(line.rect))
+                                       if pending_rect is not None and line.rect is not None else None)
+                    pending = ""
+                    continue
             wrapped = (following is not None and line.right is not None and line.rect and
                        following.column == line.column and 0 < following.y-line.y <= 1.7*line.height and
                        abs(line.x-following.x) <= 1.5*line.height and
@@ -799,6 +852,36 @@ def _looks_toc(lines, parsed):
     header = any(_normal(line.text) in {"目录", "目", "contents", "tableofcontents"} for line in lines)
     numbered = sum(bool(_CHAPTER.match(title) or re.match(r"^[§S]?\s*\d+[.．]\d+", title)) for title, _, _, _ in parsed)
     return (header and len(parsed) >= 2) or (len(parsed) >= 5 and numbered >= 3)
+
+
+def _toc_continues(lines, parsed):
+    numbered = sum(bool(_CHAPTER.match(title) or re.match(r"^[§S]?\s*\d+[.．]\d+", title))
+                   for title, _, _, _ in parsed)
+    return bool(parsed) and (numbered >= 2 or any(_ROOT.match(title) for title, _, _, _ in parsed)
+                             or _looks_toc(lines, parsed))
+
+
+def suggest_toc_pages(pdf_path, column_mode, cancel):
+    """Suggest a bounded run of printed contents pages from text, without loading OCR."""
+    import pymupdf
+    pages = []
+    with pymupdf.open(pdf_path) as doc:
+        if doc.needs_pass:
+            return []
+        for number in range(1, min(doc.page_count, 39) + 1):
+            _cancelled(cancel)
+            if number > (pages[0] + 14 if pages else 25):
+                break
+            page = doc[number - 1]
+            boxes = [(x0, y0, x1, y1, word, 1.) for x0, y0, x1, y1, word, *_ in page.get_text("words")]
+            lines = _group_boxes(boxes, column_mode=column_mode, page_width=page.rect.width) if boxes else []
+            parsed = _parse(lines)
+            looks_like_contents = _toc_continues(lines, parsed) if pages else _looks_toc(lines, parsed)
+            if looks_like_contents:
+                pages.append(number)
+            elif pages:
+                break
+    return pages
 
 
 def _title_crop(image, line):
@@ -1234,6 +1317,34 @@ def _normalized_source(rect, page_rect):
             (clipped.y1 - page_rect.y0) / page_rect.height)
 
 
+def _embedded_outline(doc, path, cancel=None):
+    from bookmark_destinations import existing_point
+    if not doc.outline:
+        return None
+    entries = []
+    count = doc.page_count
+    xrefs = doc.get_outline_xrefs()
+    for index, (level, title, page) in enumerate(doc.get_toc()):
+        _cancelled(cancel)
+        target = page if 1 <= page <= count else None
+        point = existing_point(doc, xrefs[index], target) if target and index < len(xrefs) else None
+        entries.append(DraftEntry(level, title, None, target, "待确认", "来自已有 PDF 书签，请检查完整性。",
+                                  target_point=point))
+    if entries:
+        return Draft(path, count, entries, [], None, "已有 PDF 书签", ["已载入原书签，可直接编辑或用 AI 校对。"])
+
+
+def load_embedded_draft(pdf_path, *, cancel=None):
+    """Read only the embedded outline. Absence of bookmarks never starts recognition."""
+    import pymupdf
+    path = Path(pdf_path).expanduser().absolute()
+    _cancelled(cancel)
+    with pymupdf.open(path) as doc:
+        if not doc.is_pdf or doc.needs_pass or not doc.page_count:
+            raise BookmarkError("PDF 为空、无法读取或需要密码。")
+        return _embedded_outline(doc, path, cancel)
+
+
 @_generation_timings
 def generate_toc(pdf_path, *, toc_start=None, toc_end=None, offset=None, prefer_existing=False, progress=None, cancel=None, column_mode="auto", page_regions=None, force_ocr_pages=None, session_cache=None, timings=None):
     """Recognize a reviewable draft without changing the PDF or its caches.
@@ -1282,16 +1393,9 @@ def generate_toc(pdf_path, *, toc_start=None, toc_end=None, offset=None, prefer_
         if offset is not None:
             _integer(offset, "固定偏移")
         if prefer_existing:
-            outline = doc.get_toc()
-            if outline:
-                from bookmark_destinations import existing_point
-                entries = []
-                for (level, title, page), xref in zip(outline, doc.get_outline_xrefs()):
-                    target = page if 1 <= page <= count else None
-                    point = existing_point(doc, xref, target) if target is not None else None
-                    entries.append(DraftEntry(level, title, None, target, "待确认", "来自已有 PDF 书签，请检查完整性。",
-                                              target_point=point))
-                return Draft(path, count, entries, [], None, "已有 PDF 书签", ["复用了已有书签；可能不完整，仍需确认。"])
+            existing = _embedded_outline(doc, path, cancel)
+            if existing is not None:
+                return existing
 
         cache, methods = {}, set()
         document_identity = pdf_identity(path) if session_cache is not None else None
@@ -1409,9 +1513,7 @@ def generate_toc(pdf_path, *, toc_start=None, toc_end=None, offset=None, prefer_
             lines, width, _ = read(number)
             page_layout, source_rects = [], []
             parsed = _parse(lines, layout=page_layout, sources=source_rects)
-            numbered = sum(bool(_CHAPTER.match(title) or re.match(r"^[§S]?\s*\d+[.．]\d+", title)) for title, _, _, _ in parsed)
-            continuation = parsed and (numbered >= 2 or any(_ROOT.match(title) for title, _, _, _ in parsed) or _looks_toc(lines, parsed))
-            if toc_end is None and number > first and not continuation:
+            if toc_end is None and number > first and not _toc_continues(lines, parsed):
                 break
             toc_pages.append(number)
             parts.extend(parsed)
@@ -1421,7 +1523,7 @@ def generate_toc(pdf_path, *, toc_start=None, toc_end=None, offset=None, prefer_
         if not parts:
             raise BookmarkError("指定页未识别出标题和页码，请检查目录页范围或使用手工编辑。")
         entries = [DraftEntry(1, "目录", None, first, "高", "目录起始 PDF 页。")]
-        seen, notes = set(), ["自动识别结果均未确认；请检查标题、层级与目标页后再导出或写入。"]
+        seen, notes = set(), ["可抽查标题和目标页，或用「筛查疑点」找出需要细看的条目。"]
         for (title, printed, score, page_text), (level, hierarchy_note), (number, source_rect) in zip(parts, _hierarchy(parts, layout), locations):
             key = (title, printed)
             if key in seen:
@@ -1443,72 +1545,307 @@ def generate_toc(pdf_path, *, toc_start=None, toc_end=None, offset=None, prefer_
             entries.append(entry)
         draft = Draft(path, count, entries, toc_pages, None, " + ".join(sorted(methods)), notes)
 
-        def generated_mapping(mapping):
-            evidence = [(entry.confidence, entry.note) for entry in entries]
-            apply_mapping(draft, mapping)
-            for entry, (confidence, note) in zip(entries, evidence):
-                if entry.printed_page is not None:
-                    entry.confidence = confidence if entry.pdf_page is not None else "待确认"
-                    entry.note = note + " " + entry.note
-
         if offset is not None:
-            generated_mapping({"offset": offset})
+            apply_generated_mapping(draft, {"offset": offset})
             notes.append("使用用户指定固定偏移；仍须检查中途缺页或插页。")
-            return _format_generated_titles(draft)
+        elif not _resolve_page_labels(draft, doc, cancel=cancel) and infer_body_mapping(
+                draft, lambda number: read(number, directory=False), doc=doc, cancel=cancel):
+            draft.method = " + ".join(sorted(methods))
+        _locate_chapter_openings(draft, doc, cancel)
+        return _format_generated_titles(draft)
 
-        def footer(number):
-            lines, width, height = read(number, directory=False)
-            numbers = []
-            for line in lines:
-                if line.y < height * .12 or line.y > height * .88:
-                    if match := _NUM.match(line.text):
-                        numbers.append(int(match.group(1)))
-                    else:
-                        numbers.extend(value for value, x in line.numbers if x < width * .2 or x > width * .7)
-            return list(dict.fromkeys(numbers))
 
-        votes = []
-        for number in range(toc_pages[-1] + 1, min(count, toc_pages[-1] + 7) + 1):
-            values = footer(number)
-            if len(values) == 1:
-                votes.append(number - values[0])
-        counts = Counter(votes)
-        candidates = counts.most_common()
-        if not candidates or candidates[0][1] < 2 or (len(candidates) > 1 and candidates[1][1] == candidates[0][1]):
-            notes.append("未找到至少两页一致的正文页码证据，请输入固定偏移或分段映射。")
-            return _format_generated_titles(draft)
-        suggested = candidates[0][0]
-        printed_entries = [entry for entry in entries if entry.printed_page is not None]
-        if not printed_entries:
-            notes.append("目录未包含可用于正文映射的阿拉伯页码，请逐项指定实际 PDF 页。")
-            return _format_generated_titles(draft)
-        sample_indices = sorted({round(index * (len(printed_entries) - 1) / 5) for index in range(6)})
-        verified, conflicts = [], []
-        for index in sample_indices:
-            entry = printed_entries[index]
-            target = entry.printed_page + suggested
-            if not 1 <= target <= count:
-                conflicts.append(f"{entry.title} 推算目标超出范围")
+def apply_generated_mapping(draft, mapping):
+    entries = draft.entries
+    evidence = [(entry.confidence, entry.note) for entry in entries]
+    apply_mapping(draft, mapping)
+    for entry, (confidence, note) in zip(entries, evidence):
+        if entry.printed_page is not None:
+            entry.confidence = confidence if entry.pdf_page is not None else "待确认"
+            entry.note = note + " " + entry.note
+
+
+def _resolve_page_labels(draft, doc, *, anchors=(), cancel=None):
+    """Resolve explicit decimal folios by range, including holes and numbering restarts."""
+    rules = sorted(doc.get_page_labels(), key=lambda rule: rule["startpage"])
+    if not any((rule.get("style") == "D" and not rule.get("prefix"))
+               or (rule.get("style", "") in ("", "D") and rule.get("prefix", "").isdecimal())
+               for rule in rules):
+        return False
+    directory = set(draft.toc_pages)
+    used = [e for e in draft.entries if e.printed_page is not None and not _FRONT.match(e.title)]
+    # Some PDFs embed a plain physical page counter despite having an unnumbered cover.
+    if (len(rules) == 1 and rules[0].get("style") == "D" and not rules[0].get("prefix")
+            and rules[0]["startpage"] == 0 and rules[0].get("firstpagenum", 1) == 1
+            and (any(e.printed_page in directory for e in used)
+                 or any(e.confirmed and e.printed_page is not None and e.pdf_page != e.printed_page
+                        for e in anchors))):
+        return False
+    wanted = {str(e.printed_page) for e in used}
+    targets = {}
+    for i, rule in enumerate(rules):
+        start = rule["startpage"]
+        stop = rules[i + 1]["startpage"] if i + 1 < len(rules) else doc.page_count
+        style, prefix = rule.get("style", ""), rule.get("prefix", "")
+        if style not in ("", "D") or prefix and not prefix.isdecimal():
+            continue
+        for page in range(start, stop):
+            label = prefix + (str(rule.get("firstpagenum", 1) + page - start) if style else "")
+            if label in wanted:
+                targets[label] = None if label in targets else page + 1
+    resolved = 0
+    offsets = Counter()
+    remaining = []
+    for entry in used:
+        target = targets.get(str(entry.printed_page))
+        if target is not None and target not in directory:
+            entry.pdf_page = target
+            entry.note += " 由 PDF 内唯一的印刷页标签定位。"
+            resolved += 1
+            offsets[target - entry.printed_page] += 1
+        elif str(entry.printed_page) not in targets:
+            remaining.append(entry)
+    if remaining:
+        # A partially labelled book may still have printed folios on unlabelled pages.
+        # Keep duplicates unresolved and never substitute a page with a different numeric label.
+        search_offsets = [offset for offset, _ in offsets.most_common(2)]
+        confirmed = Counter(e.pdf_page - e.printed_page for e in anchors if e.confirmed and e.pdf_page and e.printed_page)
+        search_offsets.extend(offset for offset, _ in confirmed.most_common(2))
+        if directory:
+            search_offsets.append(max(directory))
+        if search_offsets:
+            resolved += _recover_folios(doc, remaining, directory, search_offsets, cancel, check_label=True)
+    if resolved:
+        draft.preserve_printed_pages = True
+    draft.notes.append(f"依据 PDF 页标与正文页码定位 {resolved} 项；缺号、重复页标及指回目录原页的目标需核对。")
+    return True
+
+
+def _body_reader(doc, cancel, progress=None):
+    import pymupdf
+
+    @lru_cache(maxsize=10)
+    def read(number):
+        _cancelled(cancel)
+        if progress:
+            progress(f"核对正文目标 · PDF 第 {number} 页")
+        page = doc[number - 1]
+        if not page.get_contents():
+            return [], page.rect.width, page.rect.height
+        words = page.get_text("words")
+        if words:
+            boxes = [(*tuple(pymupdf.Rect(w[:4]) * page.rotation_matrix), w[4], 1.) for w in words]
+            return _group_boxes(boxes), page.rect.width, page.rect.height
+        scale = min(2., 1500 / max(page.rect.width, page.rect.height))
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+        return _ocr_lines(pix, cancel), pix.width, pix.height
+    return read
+
+
+def _locate_chapter_openings(draft, doc, cancel):
+    """Verify a chapter without a folio against the actual heading near its first located child."""
+    directory = set(draft.toc_pages)
+    for index, entry in enumerate(draft.entries):
+        if entry.confirmed or entry.printed_page is not None or 1 <= (entry.pdf_page or 0) <= draft.page_count:
+            continue
+        chapter = _CHAPTER.match(entry.title)
+        if not chapter or not _normal(entry.title[chapter.end():]):
+            continue
+        for child_index in range(index + 1, len(draft.entries)):
+            child = draft.entries[child_index]
+            if child.level <= entry.level:
+                break
+            if not 1 <= (child.pdf_page or 0) <= draft.page_count or child.pdf_page in directory:
                 continue
-            lines = read(target, directory=False)[0]
-            numbers = footer(target)
-            title_key = _normal(entry.title)
-            heading = any(title_key and (title_key in _normal(line.text) or _normal(line.text) in title_key and len(_normal(line.text)) >= 5) for line in lines[:12])
-            if entry.printed_page in numbers or heading:
-                verified.append((entry, target))
-            elif numbers and entry.printed_page not in numbers:
-                conflicts.append(f"印刷 {entry.printed_page} 页的预计 PDF {target} 页，页眉/脚为 {numbers}")
-        if conflicts:
-            notes.append("发现页码不一致，可能有缺页、插页或页码重启；请使用分段映射。" + "；".join(conflicts))
-            for entry, target in verified:
+            matches = []
+            title = _normal(entry.title)
+            for page in range(max(1, child.pdf_page - 2), child.pdf_page + 1):
+                _cancelled(cancel)
+                if page in directory:
+                    continue
+                body = doc[page - 1]
+                clip = body.rect * body.derotation_matrix
+                clip.y1 = clip.y0 + clip.height * .55
+                lines = [_normal(s) for s in body.get_text("text", clip=clip).splitlines() if s.strip()][:10]
+                if any("".join(lines[start:start + span]) == title for start in range(len(lines))
+                       for span in (1, 2, 3)):
+                    matches.append(page)
+            if len(matches) == 1:
+                entry.pdf_page, entry.target_point = matches[0], None
+                entry.note += " 已在正文章首核对完整章号与章名。"
+            break
+
+
+def resolve_missing_targets(draft, *, cancel=None, progress=None):
+    """Return a draft with new independent evidence for unresolved, unconfirmed entries only."""
+    import pymupdf
+
+    identity = pdf_identity(draft.pdf_path)
+    repaired = deepcopy(draft)
+    unresolved = [e for e in repaired.entries if not e.confirmed and e.printed_page is not None
+                  and not _FRONT.match(e.title) and not (e.pdf_page and 1 <= e.pdf_page <= draft.page_count)]
+    candidates = Draft(draft.pdf_path, draft.page_count, deepcopy(unresolved), list(draft.toc_pages), None,
+                       draft.method, [])
+    for entry in candidates.entries:
+        entry.pdf_page = entry.target_point = None
+    with pymupdf.open(draft.pdf_path) as doc:
+        if doc.page_count != draft.page_count:
+            raise BookmarkError("PDF 页数已变化，请重新载入。")
+        _cancelled(cancel)
+        if draft.mapping is not None:
+            apply_generated_mapping(candidates, draft.mapping)
+        elif candidates.entries and not _resolve_page_labels(candidates, doc, anchors=draft.entries, cancel=cancel):
+            if candidates.toc_pages:
+                infer_body_mapping(candidates, _body_reader(doc, cancel, progress),
+                                   require_sample=True, doc=doc, cancel=cancel)
+            offsets = Counter(e.pdf_page - e.printed_page for e in draft.entries
+                              if e.confirmed and e.printed_page and e.pdf_page and 1 <= e.pdf_page <= draft.page_count)
+            if offsets and any(e.pdf_page is None for e in candidates.entries):
+                _recover_folios(doc, candidates.entries, set(draft.toc_pages),
+                                [offset for offset, _ in offsets.most_common(2)], cancel)
+        directory = set(draft.toc_pages)
+        for entry, candidate in zip(unresolved, candidates.entries):
+            if candidate.pdf_page is not None and candidate.pdf_page not in directory:
+                entry.pdf_page, entry.target_point = candidate.pdf_page, None
+                entry.note, entry.confidence = candidate.note, candidate.confidence
+        _locate_chapter_openings(repaired, doc, cancel)
+    if pdf_identity(draft.pdf_path) != identity:
+        raise BookmarkError("核对期间 PDF 已变化，请重新载入。")
+    resolved = sum(before.pdf_page != after.pdf_page for before, after in zip(draft.entries, repaired.entries))
+    if resolved:
+        repaired.preserve_printed_pages = True
+    pending = sum(not (e.pdf_page and 1 <= e.pdf_page <= draft.page_count) for e in repaired.entries)
+    repaired.notes.append(f"已补全 {resolved} 项目标页，仍有 {pending} 项待定位。")
+    return repaired
+
+
+def _recover_folios(doc, entries, directory, offsets, cancel, *, check_label=False):
+    """Only keep a local match backed by a second consecutive printed folio on the neighboring page."""
+    offsets = list(dict.fromkeys(offsets))
+    # A few scanned pages can establish local evidence. Never start a whole-book OCR pass here.
+    image_budget = 12
+    image_reader = _body_reader(doc, cancel)
+    @lru_cache(maxsize=512)
+    def folio(number):
+        nonlocal image_budget
+        _cancelled(cancel)
+        if number in directory or not 1 <= number <= doc.page_count:
+            return None
+        import pymupdf
+        page = doc[number - 1]
+        words = page.get_text("words")
+        if words:
+            boxes = [(*tuple(pymupdf.Rect(w[:4]) * page.rotation_matrix), w[4], 1.) for w in words]
+            lines = _baseline_lines(boxes)
+            width, height = page.rect.width, page.rect.height
+        elif image_budget and page.get_contents():
+            image_budget -= 1
+            try:
+                lines, width, height = image_reader(number)
+            except BookmarkError:
+                _cancelled(cancel)
+                return None
+        else:
+            return None
+        if not lines:
+            return None
+        found = set()
+        for line in (lines[0], lines[-1]):
+            if .15 < line.y / height < .85:
+                continue
+            tokens = line.text.split()
+            if not tokens:
+                continue
+            for token, x in ((tokens[0], line.x), (tokens[-1], line.rect[2] if line.rect else line.x)):
+                if _NUM.fullmatch(token) and token.isascii() and token.isdecimal():
+                    if len(tokens) == 1 or x < .25 * width or x > .7 * width:
+                        found.add(int(token))
+        if len(found) == 1:
+            value = found.pop()
+            label = page.get_label() if check_label else ""
+            if not label.isdecimal() or int(label) == value:
+                return value
+        return None
+    resolved = 0
+    for entry in entries:
+        if entry.pdf_page is not None or not entry.printed_page:
+            continue
+        printed = entry.printed_page
+        possible = {printed + offset + delta for offset in offsets for delta in range(-2, 3)}
+        matches = [page for page in possible if folio(page) == printed and
+                   (folio(page - 1) == printed - 1 or folio(page + 1) == printed + 1)]
+        if len(matches) == 1:
+            entry.pdf_page = matches[0]
+            entry.note += " 正文与相邻页的连续印刷页码支持此目标。"
+            resolved += 1
+    return resolved
+
+
+def infer_body_mapping(draft, read, *, require_sample=False, doc=None, cancel=None):
+    """Compare independent body-page evidence from a local reader before suggesting targets."""
+    count, toc_pages, entries, notes = draft.page_count, draft.toc_pages, draft.entries, draft.notes
+
+    def footer(number):
+        lines, width, height = read(number)
+        numbers = []
+        for line in lines:
+            if line.y < height * .12 or line.y > height * .88:
+                if match := _NUM.match(line.text):
+                    numbers.append(int(match.group(1)))
+                else:
+                    numbers.extend(value for value, x in line.numbers if x < width * .2 or x > width * .7)
+        return list(dict.fromkeys(numbers))
+
+    votes = []
+    for number in range(toc_pages[-1] + 1, min(count, toc_pages[-1] + 7) + 1):
+        values = footer(number)
+        if len(values) == 1:
+            votes.append(number - values[0])
+    counts = Counter(votes)
+    candidates = counts.most_common()
+    if not candidates or candidates[0][1] < 2 or (len(candidates) > 1 and candidates[1][1] == candidates[0][1]):
+        notes.append("未找到至少两页一致的正文页码证据，请输入固定偏移或分段映射。")
+        return
+    suggested = candidates[0][0]
+    printed_entries = [entry for entry in entries if entry.printed_page is not None]
+    if not printed_entries:
+        notes.append("目录未包含可用于正文映射的阿拉伯页码，请逐项指定实际 PDF 页。")
+        return
+    sample_indices = sorted({round(index * (len(printed_entries) - 1) / 5) for index in range(6)})
+    verified, conflicts = [], []
+    for index in sample_indices:
+        entry = printed_entries[index]
+        target = entry.printed_page + suggested
+        if not 1 <= target <= count:
+            conflicts.append(f"{entry.title} 推算目标超出范围")
+            continue
+        lines = read(target)[0]
+        numbers = footer(target)
+        title_key = _normal(entry.title)
+        heading = any(title_key and (title_key in _normal(line.text) or _normal(line.text) in title_key and len(_normal(line.text)) >= 5) for line in lines[:12])
+        if entry.printed_page in numbers or heading:
+            verified.append((entry, target))
+        elif numbers and entry.printed_page not in numbers:
+            conflicts.append(f"印刷 {entry.printed_page} 页的预计 PDF {target} 页，页眉/脚为 {numbers}")
+    if conflicts:
+        notes.append("发现页码不一致，可能有缺页、插页或页码重启；请使用分段映射。" + "；".join(conflicts))
+        for entry, target in verified:
+            if target not in toc_pages:
                 entry.pdf_page = target
                 entry.note += " 此目标有页码或标题证据，整体映射仍待校正。"
-            return _format_generated_titles(draft)
-        generated_mapping({"offset": suggested})
-        for entry, target in verified:
-            if entry.confidence != "低":
-                entry.confidence = "高"
-            entry.note += " 目标页有独立页码或标题证据；标题仍需校对。"
-        notes.append(f"建议固定偏移 {suggested:+d}：正文开头 {counts[suggested]} 页一致，跨目录抽样 {len(verified)} 项有支持证据。未检查每一页。")
-        draft.method = " + ".join(sorted(methods))
-        return _format_generated_titles(draft)
+        if doc is not None and all(a.printed_page <= b.printed_page for a, b in zip(printed_entries, printed_entries[1:])):
+            recovered = _recover_folios(doc, printed_entries, set(toc_pages), [suggested], cancel)
+            if recovered:
+                draft.preserve_printed_pages = True
+                notes.append(f"逐项目标页核对另外找回 {recovered} 项。")
+        return
+    if require_sample and not verified:
+        notes.append("正文起始页提示了偏移，但抽样目标页未提供一致的标题或页码；请核对映射。")
+        return
+    apply_generated_mapping(draft, {"offset": suggested})
+    for entry, target in verified:
+        if entry.confidence != "低":
+            entry.confidence = "高"
+        entry.note += " 目标页有独立页码或标题证据；标题仍需校对。"
+    notes.append(f"建议固定偏移 {suggested:+d}：正文开头 {counts[suggested]} 页一致，跨目录抽样 {len(verified)} 项有支持证据。未检查每一页。")
+    return True

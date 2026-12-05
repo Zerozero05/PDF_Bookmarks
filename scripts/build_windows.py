@@ -5,12 +5,15 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import ssl
 import subprocess
 import sys
 import sysconfig
 
 
 ROOT = Path(__file__).resolve().parents[1]
+# Some Python distributions load this distrust policy relative to ssl.py.
+TLS_POLICY = Path(ssl.__file__).with_name("codex-rejected-cas.pem")
 
 
 def runtime_fingerprint():
@@ -32,6 +35,7 @@ def build(kind, test_version=None):
         raise RuntimeError("Release binaries must be built on Windows")
     if sys.maxsize < 2**32 or sysconfig.get_platform() != "win-amd64":
         raise RuntimeError("Windows x64 release assets require a 64-bit Python interpreter")
+    ssl.create_default_context()
     current = version()
     if test_version is not None:
         if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", test_version):
@@ -64,6 +68,8 @@ def build(kind, test_version=None):
         "--specpath", str(identity_dir), "--paths", str(identity_dir),
         "--hidden-import", "_build_identity", "--hidden-import", "build_info",
     ]
+    if TLS_POLICY.is_file():
+        command += ["--add-data", f"{TLS_POLICY};."]
     if kind == "portable":
         command += ["--contents-directory", "_internal"]
     if kind in {"single", "portable"}:

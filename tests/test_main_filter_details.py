@@ -15,14 +15,21 @@ class MainFilterDetailsTests(unittest.TestCase):
 
     def test_search_preserves_order_pairing_ready_plans_checks_and_hidden_write_count(self):
         ids = self.load()
+        self.assertFalse(self.main.clear_file_filter_button.winfo_manager())
         records = [(iid, item["pdf_path"], item["toc_path"], item["checked"], item["plan"])
                    for iid, item in self.main.items.items()]
         self.main.file_search.set("教材1")
+        self.assertTrue(self.main.clear_file_filter_button.winfo_manager())
+        with patch.object(self.main.file_tree, "set_children", wraps=self.main.file_tree.set_children) as replace:
+            self.main._filter_file_items()
+            replace.assert_not_called()
         self.assertEqual(self.main.file_tree.get_children(), (ids[1],))
         self.assertEqual([(iid, item["pdf_path"], item["toc_path"], item["checked"], item["plan"])
                           for iid, item in self.main.items.items()], records)
         self.assertIn("勾选写入 3 本", self.main.selection_status.get())
         self.assertIn("隐藏 2 本", self.main.selection_status.get())
+        self.assertIn("可写入 3 本", self.main.write_impact.get())
+        self.assertIn("筛选隐藏 2 本", self.main.write_impact.get())
         self.assertEqual(len(self.main._checked_items()), 3)
         self.main._set_all_checked(False)
         self.assertTrue(all(not item["checked"] for item in self.main.items.values()))
@@ -45,6 +52,16 @@ class MainFilterDetailsTests(unittest.TestCase):
         self.assertEqual(set(self.main.file_tree.selection()), set(ids))
         self.assertEqual([item["checked"] for item in self.main.items.values()], before)
         self.assertIn("清除筛选并选中全部", self.main.status.get())
+
+    def test_existing_bookmarks_count_as_skipped_in_write_footer(self):
+        ids = self.load()
+        self.main.items[ids[0]]["plan"].existing = [[1, "已有目录", 1]]
+        self.main._update_write_button()
+        self.assertEqual(self.main.write_impact.get(), "可写入 2 本 · 已有书签，跳过 1 本")
+        self.main._set_all_checked(False)
+        self.main._toggle_item(ids[0])
+        self.assertEqual(self.main.write_impact.get(), "可写入 0 本 · 已有书签，跳过 1 本")
+        self.assertEqual(self.main.write_button.cget("text"), "查看跳过原因")
 
     def test_status_filters_show_missing_preview_failure_write_failure_and_pending(self):
         ids = self.load()

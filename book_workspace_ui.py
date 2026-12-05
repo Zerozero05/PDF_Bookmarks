@@ -1,110 +1,623 @@
 """Non-modal, persistent book list and bounded background recognition."""
 from collections import deque
+from contextlib import nullcontext
 import json
 import multiprocessing
+import sqlite3
 from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, ttk
 from uuid import uuid4
 
-from book_workspace import LOCAL, REVIEW, VISION, connect, initialize, worker
-from editor_session import restore_state
-from session_cache import pdf_identity
+from tkinterdnd2 import COPY, DND_FILES, REFUSE_DROP
+from book_workspace import EMBEDDED_REFERENCE, LOCAL, REVIEW, VISION, BookRegistry, review_json_path, worker
+from gui_support import dropped_pairs
+from session_cache import document_path, pdf_identity
+from ui_layout import menu_group
+from ui_theme import DetailTransition, add_tooltip
 
 
 class BookWorkspace:
-    def __init__(self, editor, path):
-        self.editor, self.path = editor, path
-        initialize(path)
-        self.db = connect(path)
-        self.ctx = multiprocessing.get_context("spawn")
+    def __init__(self, dock, path, profile, *, open_editor, open_settings, report, use_for_write=None):
+        self.dock, self.path, self.profile = dock, path, profile
+        self.get_editor, self.open_settings = open_editor, open_settings
+        self.report, self.use_for_write = report, use_for_write
+        self.registry = BookRegistry(path)
         self.pending, self.running = deque(), {}
-        self.timer = None
-        win = self.window = tk.Toplevel(editor.window)
-        win.title("书籍工作区")
-        win.protocol("WM_DELETE_WINDOW", win.withdraw)
-        frame = ttk.Frame(win, padding=12)
-        frame.pack(fill="both", expand=True)
-        bar = ttk.Frame(frame)
-        bar.pack(fill="x")
-        for caption, fn in [("添加书籍…", self.add), ("任务设置…", self.configure),
-                            ("开始所选", self.start), ("打开校对", self.open_book)]:
-            ttk.Button(bar, text=caption, command=fn).pack(side="left", padx=2)
-        button = ttk.Menubutton(bar, text="列表操作")
-        menu = tk.Menu(button, tearoff=False)
-        for label, action in [("全选", self.select_all), ("取消所选任务", self.cancel_selected),
-                              ("移除所选", self.remove), ("清空列表", lambda: self.remove(True))]:
-            menu.add_command(label=label, command=action)
-        button.configure(menu=menu)
-        button.pack(side="right")
-        self.tree = ttk.Treeview(frame, columns=("name", "mode", "range", "status"), show="headings")
-        for col, label, width in [("name","书籍",250),("mode","任务",110),("range","目录 PDF 页",100),("status","进度",220)]:
-            self.tree.heading(col, text=label)
-            self.tree.column(col, width=width)
-        scroll = ttk.Scrollbar(frame, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y")
-        self.tree.pack(fill="both", expand=True, pady=8)
-        self.tree.bind("<Control-a>", lambda e: self.select_all())
-        self.tree.bind("<Delete>", lambda e: self.remove())
-        self.tree.bind("<Double-1>", lambda e: self.open_book())
-        self.refresh()
-        prior = self.db.execute("SELECT value FROM preferences WHERE name='selection'").fetchone()
-        if prior and self.tree.exists(prior[0]):
-            self.tree.selection_set(prior[0])
-            self.tree.see(prior[0])
-        self.tree.bind("<<TreeviewSelect>>", self.remember_selection)
+        self.ctx = multiprocessing.get_context("spawn")
+        self.window = self.tree = self.timer = self.refresh_after = None
+        self.visibility_changed = None
+        self.dock.on_close = self.hide
+        self.dock.on_mode_changed = self._mode_changed
+        self.dock.on_width_changed = self._remember_width
+        self.live = {}
+        self.rows, self._displayed = {}, {}
+        self._last_revision = None
+        self._selection_after = self._saved_selection = None
+        self.removal_generation = 0
+        self._removed_at = {}
+        self.current_book_id = -1
 
-    def remember_selection(self, event):
+    @property
+    def db(self):
+        return self.registry.db
+
+    def _build(self):
+        frame = self.window = self.dock.panel = ttk.Frame(self.dock.panel_parent, padding=(8, 8))
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(2, weight=1)
+        title = ttk.Frame(frame)
+        title.grid(row=0, sticky="ew", pady=(0, 5))
+        shelf_title = ttk.Label(title, text="书单", style="PaneHeading.TLabel", padding=(0, 2, 0, 4))
+        shelf_title.pack(side="left", anchor="s")
+        add_tooltip(shelf_title, "书名前的 ▸ 标出当前校对的书。可另选多本书批量操作。")
+        marker = ttk.Frame(shelf_title, style="Write.Rule.TFrame")
+        transition = DetailTransition(shelf_title)
+        shelf_title.bind("<Map>", lambda _e: transition.play(
+            lambda amount: marker.place(x=0, rely=1, anchor="sw", width=round(6 + 16 * amount), height=2)),
+            add="+")
+        self._count = tk.StringVar(frame)
+        ttk.Label(title, textvariable=self._count, style="Muted.TLabel").pack(side="right", anchor="center")
+        tools = ttk.Frame(frame)
+        tools.grid(row=1, sticky="ew", pady=(2, 9))
+        button = ttk.Menubutton(tools, text="操作", style="Secondary.TMenubutton")
+        button.pack(side="right")
+        add_book = ttk.Button(tools, text="添加书籍…", command=self.add, style="Secondary.TButton")
+        add_book.pack(side="left", padx=(0, 8))
+        add_tooltip(add_book, "添加 PDF 和配套的目录 JSON。可以多选，也可以拖到书单。")
+        self.menu = menu = tk.Menu(button, tearoff=False, postcommand=self._update_menu)
+        self.details_open = tk.BooleanVar(frame, False)
+        menu.add_checkbutton(label="书籍详情", variable=self.details_open, command=self._show_detail)
+        tasks = self.tasks_menu = menu_group(menu, "识别任务")
+        tasks.add_command(label="开始所选", command=self.start)
+        tasks.add_command(label="任务设置…", command=self.configure)
+        tasks.add_command(label="重新识别所选 AI 页…", command=lambda: self.start(restart_ai=True))
+        tasks.add_command(label="取消所选任务", command=self.cancel_selected)
+        if self.use_for_write:
+            menu.add_command(label="加入书签写入", command=self.write_selected)
+        menu.add_separator()
+        manage = self.manage_menu = menu_group(menu, "管理书单")
+        for label, action in [("全选", self.select_all), ("移除所选", self.remove),
+                              ("清空列表", lambda: self.remove(True))]:
+            manage.add_command(label=label, command=action)
+        layout = self.layout_menu = menu_group(menu, "侧栏布局")
+        layout.add_command(label="切换停靠侧", command=self.switch_side)
+        self.exterior_option = tk.BooleanVar(frame, value=self.dock.prefer_exterior)
+        layout.add_checkbutton(label="优先贴靠窗外", variable=self.exterior_option,
+                             command=self._change_exterior_preference)
+        layout.add_command(label="收起书单", command=self.hide)
+        button.configure(menu=menu)
+        table = ttk.Frame(frame)
+        table.grid(row=2, sticky="nsew")
+        table.columnconfigure(0, weight=1)
+        table.rowconfigure(0, weight=1)
+        self.tree = ttk.Treeview(table, columns=("name", "state", "compact"), displaycolumns=("name", "state"),
+                                 show="headings", selectmode="extended")
+        self.tree.heading("name", text="书名", anchor="w")
+        self.tree.heading("state", text="状态")
+        self.tree.column("name", width=130, minwidth=60)
+        self.tree.column("state", width=76, minwidth=62, anchor="center", stretch=False)
+        self.tree.column("compact", width=128, minwidth=40, anchor="w")
+        self._compact_list = False
+        self._selection_line = ttk.Frame(table, style="Write.Rule.TFrame", takefocus=False)
+        self._selection_motion = DetailTransition(self.tree)
+        self._line_position = self._line_target = self._line_book = None
+        self._set_book_metrics()
+        self.tree.bind("<<ThemeChanged>>", self._set_book_metrics, add="+")
+        self.tree.bind("<Configure>", self._fit_book_columns)
+        self.tree.bind("<Map>", lambda _event: self._mark_selection(), add="+")
+        scroll = ttk.Scrollbar(table, command=self.tree.yview)
+        def show_scroll(first, last):
+            scroll.set(first, last)
+            needed = float(first) > 0 or float(last) < 1
+            if needed != bool(scroll.winfo_manager()):
+                if needed:
+                    scroll.grid(row=0, column=1, sticky="ns")
+                else:
+                    scroll.grid_remove()
+            self._mark_selection()
+        self.tree.configure(yscrollcommand=show_scroll)
+        self.tree.grid(row=0, column=0, sticky="nsew", padx=(3, 0))
+        add_tooltip(self.dock.grip, "拖动调整书单宽度，双击恢复自动宽度。键盘可用左右键调整，Home 恢复。")
+        self._empty = ttk.Frame(table, style="Paper.TFrame")
+        invitation = ttk.Frame(self._empty, style="Paper.TFrame")
+        invitation.place(relx=.5, rely=.45, anchor="center")
+        ttk.Label(invitation, text="拖入书籍", style="PaperHeading.TLabel").pack()
+        ttk.Label(invitation, text="可一次添加多本 PDF", style="PaperDetail.TLabel").pack(pady=(3, 0))
+        self._book_tip = add_tooltip(self.tree, "")
+        self.tree.bind("<Motion>", self._book_at_pointer, add="+")
+        for sequence in ("<Leave>", "<MouseWheel>", "<KeyPress>"):
+            self.tree.bind(sequence, lambda _e: self._book_tip.at_cell("", None), add="+")
+        self.detail = tk.StringVar(frame)
+        details = self._detail_panel = ttk.Frame(frame, padding=(6, 4), style="Paper.TFrame")
+        details.grid(row=3, sticky="ew", pady=(8, 0))
+        details.grid_remove()
+        info = ttk.Label(details, textvariable=self.detail, width=1, anchor="w", justify="left",
+                         style="PaperDetail.TLabel", wraplength=self.dock.panel_width() - 32)
+        info.pack(fill="x")
+        self._detail_path = tk.StringVar(frame)
+        self._path_entry = ttk.Entry(details, textvariable=self._detail_path, width=1, state="readonly")
+        self._path_entry.pack(fill="x", pady=(4, 0))
+        add_tooltip(self._path_entry, "完整 PDF 路径，可选中复制。")
+        detail_accent = ttk.Frame(details, style="Write.Rule.TFrame")
+        detail_transition = DetailTransition(details)
+        details.bind("<Map>", lambda _e: detail_transition.play(
+            lambda t: detail_accent.place(x=0, y=0, width=round(8 + 20 * t), height=2)), add="+")
+
+        def fit_detail(event):
+            if event.width > 1 and str(info.cget("wraplength")) != str(event.width):
+                info.configure(wraplength=event.width)
+
+        info.bind("<Configure>", fit_detail)
+        actions = ttk.Frame(frame)
+        actions.grid(row=4, sticky="ew", pady=(8, 0))
+        actions.columnconfigure(0, weight=1)
+        self._selection_action = ttk.Button(actions, text="打开校对", command=self._use_selection)
+        self._selection_action.grid(row=0, column=0, sticky="ew")
+        self._selection_action.grid_remove()
+        self.return_button = ttk.Button(actions, text="收起", command=self.hide, style="Secondary.TButton")
+        self.return_button.grid(row=0, column=1, padx=(8, 0))
+        self.return_button.grid_remove()
+        self.dock.action_rows = (tools,)
+        self.tree.bind("<Control-a>", lambda _e: self.select_all())
+        self.tree.bind("<Delete>", lambda _e: self.remove())
+        self.tree.bind("<Double-1>", lambda e: self.open_book() if self.tree.identify_row(e.y) else None)
+        self.tree.bind("<Return>", self._use_selection)
+        self.tree.bind("<<TreeviewSelect>>", self.remember_selection)
+        for sequence in ("<Button-3>", "<Shift-F10>", "<Menu>"):
+            self.tree.bind(sequence, self._book_menu)
+        if frame.tk.call("info", "commands", "tkdnd::drop_target"):
+            widgets = [frame]
+            while widgets:
+                widget = widgets.pop()
+                if hasattr(widget, "drop_target_register") and not isinstance(widget, tk.Menu):
+                    widget.drop_target_register(DND_FILES)
+                    widget.dnd_bind("<<Drop>>", self._on_drop)
+                widgets.extend(widget.winfo_children())
+
+    def _set_book_metrics(self, _event=None):
+        font = ttk.Style(self.tree).lookup("Treeview", "font") or "TkDefaultFont"
+        # Reserve a readable title in the actual typeface as well as the fixed status column.
+        title_width = self.tree.tk.call("font", "measure", font, "▸ " + "书" * 8)
+        self._table_threshold = int(title_width) + self.tree.column("state", "width") + 12
+        if self.tree.winfo_width() > 1:
+            self._fit_book_columns()
+
+    def _fit_book_columns(self, event=None):
+        tree = self.tree
+        width = event.width if event is not None else tree.winfo_width()
+        compact = width < self._table_threshold
+        if compact != self._compact_list:
+            self._compact_list = compact
+            tree.configure(displaycolumns=("compact",) if compact else ("name", "state"),
+                           show="" if compact else "headings", style="BookList.Treeview" if compact else "Treeview")
+        if compact:
+            return
+        available = max(tree.column("name", "minwidth"), width - tree.column("state", "width") - 4)
+        if tree.column("name", "width") > available:
+            tree.column("name", width=available)
+
+    def _book_at_pointer(self, event):
+        tree = self.tree
+        iid = tree.identify_row(event.y)
+        row = self.rows.get(iid)
+        column = "compact" if self._compact_list else "name"
+        box = tree.bbox(iid, column) if row and tree.identify_column(event.x) == "#1" else None
+        self._book_tip.at_cell(row["pdf"] if box else "", box)
+
+    def _mark_selection(self, *, animate=False):
+        book = self._line_book
+        box = self.tree.bbox(book, "#1") if book and self.tree.winfo_ismapped() and self.tree.exists(book) else ()
+        if not box:
+            self._selection_motion.cancel()
+            self._selection_line.place_forget()
+            self._line_position = self._line_target = None
+            return
+        dest, height = box[1] + 3, max(1, min(box[3], self.tree.winfo_height() - box[1]) - 6)
+        if self._line_target == (dest, height):
+            return
+        self._selection_motion.cancel()
+        start = self._line_position
+        self._line_target = (dest, height)
+
+        def draw(y):
+            self._line_position = y
+            self._selection_line.place(x=0, y=y, width=2, height=height)
+
+        if animate and start is not None and abs(dest - start) <= 3 * box[3]:
+            self._selection_motion.play(lambda progress: draw(round(start + (dest - start) * progress)))
+        else:
+            draw(dest)
+
+    def _book_menu(self, event):
+        tree = self.tree
+        if event.num == 3:
+            iid = tree.identify_row(event.y)
+            if not iid:
+                return "break"
+            if iid not in tree.selection():
+                tree.selection_set(iid)
+            tree.focus(iid)
+            tree.focus_set()
+            x, y = event.x_root, event.y_root
+        else:
+            column = "compact" if self._compact_list else "name"
+            box = tree.bbox(tree.focus(), column) if tree.focus() else ()
+            x = tree.winfo_rootx() + (box[0] if box else 0)
+            y = tree.winfo_rooty() + (box[1] + box[3] if box else 0)
+        try:
+            self.menu.tk_popup(x, y)
+        finally:
+            self.menu.grab_release()
+        return "break"
+
+    def _update_menu(self):
+        rows = [self.rows[i] for i in self.tree.selection() if i in self.rows]
+        active = self._active_ids()
+        idle = [row for row in rows if row["id"] not in active]
+        enabled = [(self.menu, "书籍详情", len(rows) == 1), (self.menu, "识别任务", bool(rows)),
+                   (self.tasks_menu, "开始所选", bool(idle)),
+                   (self.tasks_menu, "任务设置…", bool(rows) and len(idle) == len(rows)),
+                   (self.tasks_menu, "重新识别所选 AI 页…", any(row["mode"] != LOCAL for row in idle)),
+                   (self.tasks_menu, "取消所选任务", len(idle) < len(rows)),
+                   (self.manage_menu, "全选", bool(self.rows)), (self.manage_menu, "移除所选", bool(rows)),
+                   (self.manage_menu, "清空列表", bool(self.rows))]
+        if self.use_for_write:
+            enabled.append((self.menu, "加入书签写入", bool(rows)))
+        for owner, label, available in enabled:
+            owner.entryconfigure(label, state="normal" if available else "disabled")
+
+    def toggle(self):
+        if self.dock.visible:
+            self.hide()
+        else:
+            self.show()
+
+    def show(self):
+        try:
+            if self.tree is None:
+                preferences = dict(self.db.execute(
+                    "SELECT name,value FROM preferences WHERE name IN ('dock_side','prefer_exterior','dock_width')"))
+                self.dock.side = "right" if preferences.get("dock_side") == "right" else "left"
+                self.dock.prefer_exterior = preferences.get("prefer_exterior") == "1"
+                width = preferences.get("dock_width", "")
+                self.dock.width_dip = int(width) if width.isascii() and width.isdecimal() and len(width) <= 5 else 0
+                self._build()
+            self.dock.set_open(True)
+            self.refresh()
+            if not self.tree.selection():
+                prior = self.db.execute("SELECT value FROM preferences WHERE name='selection'").fetchone()
+                if prior and self.tree.exists(prior[0]):
+                    self._saved_selection = prior[0]
+                    self.tree.selection_set(prior[0])
+                    self.tree.see(prior[0])
+        except (OSError, sqlite3.Error) as error:
+            self.report(f"书单无法打开：{error}")
+
+    def hide(self):
+        self._flush_selection()
+        self.dock.set_open(False)
+
+    def _remember_width(self, width):
+        try:
+            with self.db as db:
+                db.execute("INSERT OR REPLACE INTO preferences VALUES('dock_width',?)", (str(width),))
+        except sqlite3.Error as error:
+            self.report(f"书单宽度仅在本次生效：{error}")
+
+    def _mode_changed(self, mode):
+        if self.tree is not None:
+            if mode == "exterior":
+                self.return_button.grid()
+            else:
+                self.return_button.grid_remove()
+        if self.visibility_changed:
+            self.visibility_changed(mode != "hidden")
+
+    def _change_exterior_preference(self):
+        enabled = self.exterior_option.get()
+        try:
+            with self.db as db:
+                db.execute("INSERT OR REPLACE INTO preferences VALUES('prefer_exterior',?)",
+                           ("1" if enabled else "0",))
+        except sqlite3.Error as error:
+            self.exterior_option.set(self.dock.prefer_exterior)
+            self.report(f"未能保存书单停靠方式：{error}")
+            return
+        self.dock.prefer_exterior = enabled
+        self.dock.layout()
+
+    def switch_side(self):
+        self.dock.side = "right" if self.dock.side == "left" else "left"
+        with self.db as db:
+            db.execute("INSERT OR REPLACE INTO preferences VALUES('dock_side',?)", (self.dock.side,))
+        self.dock.layout()
+
+    def remember_selection(self, _event=None):
         selected = self.tree.selection()
-        if selected:
-            with self.db:
-                self.db.execute("INSERT OR REPLACE INTO preferences VALUES('selection',?)", (selected[0],))
+        self._line_book = selected[0] if len(selected) == 1 else None
+        self._mark_selection(animate=True)
+        if self._selection_after is not None:
+            self.window.after_cancel(self._selection_after)
+        self._selection_after = self.window.after(150, self._flush_selection)
+        self._show_detail()
+
+    def _flush_selection(self):
+        if self._selection_after is not None:
+            self.window.after_cancel(self._selection_after)
+            self._selection_after = None
+        if self.tree is None or not self.tree.winfo_exists():
+            return
+        selected = self.tree.selection()
+        if not selected or selected[0] == self._saved_selection:
+            return
+        try:
+            with self.db as db:
+                before = db.total_changes
+                db.execute("INSERT OR REPLACE INTO preferences VALUES('selection',?)", (selected[0],))
+            self._saved_selection = selected[0]
+            if self._last_revision and self._last_revision[0] == before:
+                # This transaction touched preferences only. External changes still affect data_version.
+                self._last_revision = (db.total_changes, *self._last_revision[1:])
+        except (OSError, sqlite3.Error) as error:
+            self.report(f"未能记住所选书籍：{error}")
+
+    def _use_selection(self, _event=None):
+        selection = self.tree.selection()
+        if len(selection) == 1:
+            self.open_book()
+        elif selection:
+            self.start()
+        return "break"
+
+    def _show_detail(self):
+        selection = self.tree.selection()
+        count = len(selection)
+        total = len(self.rows)
+        caption = f"已选 {count} 本" if count > 1 else f"共 {total} 本" if total else ""
+        if self._count.get() != caption:
+            self._count.set(caption)
+        if count:
+            action = "打开校对" if count == 1 else "开始所选"
+            if self._selection_action.cget("text") != action:
+                self._selection_action.configure(text=action)
+            active = self._active_ids() if count > 1 else set()
+            disabled = bool(active) and all(int(i) in active for i in selection)
+            if self._selection_action.instate(["disabled"]) != disabled:
+                self._selection_action.state(["disabled" if disabled else "!disabled"])
+            if not self._selection_action.winfo_manager():
+                self._selection_action.grid()
+        elif self._selection_action.winfo_manager():
+            self._selection_action.grid_remove()
+        row = self.rows.get(selection[0]) if count == 1 else None
+        visible = bool(row and self.details_open.get())
+        if bool(self._detail_panel.winfo_manager()) != visible:
+            if visible:
+                self._detail_panel.grid()
+            else:
+                self._detail_panel.grid_remove()
+        if not row and self.details_open.get():
+            self.details_open.set(False)
+        if not visible:
+            return
+        span = f"第 {row['first']}–{row['last']} 页" if row['first'] else "自动定位"
+        task = row['status'] if row['status'] != "待处理" else "尚未启动"
+        review, writing = self._steps(row)
+        mode = "AI 复核目录" if row["mode"] == REVIEW else row["mode"]
+        description = (f"{mode} · {span}\n" + (f"任务　{task}\n" if row["status"] != "待处理" else "")
+                       + f"校对　{review or '未开始'}\n写入　{writing or '未开始'}")
+        if self.detail.get() != description:
+            self.detail.set(description)
+        if self._detail_path.get() != row["pdf"]:
+            self._detail_path.set(row["pdf"])
+            self._path_entry.xview_moveto(1)
+
+    def _steps(self, row):
+        return (self.live.get((row['id'], "review"), row["review"]),
+                self.live.get((row['id'], "writing"), row["writing"]))
+
+    def set_current_book(self, book_id):
+        if book_id != self.current_book_id:
+            self.current_book_id = book_id
+            self.changed()
 
     def select_all(self):
         self.tree.selection_set(self.tree.get_children())
         return "break"
 
     def refresh(self):
-        for r in self.db.execute("SELECT id,pdf,mode,first,last,status FROM books ORDER BY id"):
-            iid = str(r["id"])
-            values = (Path(r["pdf"]).name, r["mode"], f"{r['first']}–{r['last']}" if r["first"] else "自动", r["status"])
-            if self.tree.exists(iid):
-                self.tree.item(iid, values=values)
-            else:
+        if not self.dock.visible or self.tree is None:
+            return
+        db = self.db
+        revision = (db.total_changes, db.execute("PRAGMA data_version").fetchone()[0], tuple(self.live.items()),
+                    tuple(self.running), len(self.pending), self.current_book_id)
+        if revision == self._last_revision:
+            return
+        self._last_revision = revision
+        active_ids = self._active_ids()
+        self.rows = {str(r["id"]): r for r in db.execute("""
+            SELECT b.id,pdf,mode,first,last,status,s.review,s.writing FROM books b
+            LEFT JOIN book_steps s ON b.id=s.book_id ORDER BY b.id""")}
+        for iid in self._displayed.keys() - self.rows.keys():
+            self.tree.delete(iid)
+            del self._displayed[iid]
+        for iid, r in self.rows.items():
+            review, writing = self._steps(r)
+            state = r["status"]
+            if r["id"] in active_ids:
+                state = state if state in ("排队中", "已取消") else "识别中"
+            elif state in ("待处理", "待校对"):
+                state = (self.live.get((r['id'], "review")) or self.live.get((r['id'], "writing"))
+                         or (review if writing == "待补目录" and review else writing) or review
+                         or ("已登记" if state == "待处理" else state))
+            elif state.startswith("失败"):
+                state = "任务失败"
+            current = "▸ " if r["id"] == self.current_book_id else ""
+            path = Path(r["pdf"])
+            values = (current + path.name, state, f"{current}{path.stem}\n{state}")
+            if iid not in self._displayed:
                 self.tree.insert("", "end", iid=iid, values=values)
+            elif self._displayed[iid] != values:
+                self.tree.item(iid, values=values)
+            self._displayed[iid] = values
+        if not self.rows and not self._empty.winfo_manager():
+            self._empty.place(x=0, y=0, relwidth=1, relheight=1)
+            self._empty.lift()
+        elif self.rows and self._empty.winfo_manager():
+            self._empty.place_forget()
+        self._show_detail()
 
-    def add(self):
-        paths = filedialog.askopenfilenames(parent=self.window, filetypes=[("PDF", "*.pdf")])
-        with self.db:
-            for p in paths:
-                pdf = Path(p).resolve()
-                self.db.execute("INSERT OR IGNORE INTO books(pdf,mode,layout,toc,status) VALUES(?,?,?,?,?)",
-                                (str(pdf), LOCAL, self.editor.recognition_profile.layout,
-                                 str(pdf.with_suffix(".toc.json")), "待处理"))
+    def changed(self):
+        if self.dock.visible and self.refresh_after is None:
+            self.refresh_after = self.window.after_idle(self._refresh_idle)
+
+    def _refresh_idle(self):
+        self.refresh_after = None
         self.refresh()
 
+    def register(self, pairs, *, current_id=None):
+        try:
+            # A recovery draft is an editor input, not a source for writing PDF bookmarks.
+            ids = self.registry.add(((pdf, None if toc and Path(toc).name.casefold().endswith(".ai-draft.json") else toc)
+                                     for pdf, toc in pairs), self.profile.layout, current_id=current_id)
+        except (OSError, sqlite3.Error) as error:
+            self.report(f"书单未保存：{error}")
+            return []
+        if ids:
+            self.changed()
+        return ids
+
+    def book_id(self, pdf):
+        try:
+            return self.registry.id_for(pdf)
+        except (OSError, sqlite3.Error) as error:
+            self.report(f"书单无法读取：{error}")
+            return -1
+
+    def catalog_path(self, pdf, book_id):
+        if book_id >= 0:
+            try:
+                row = self.db.execute("SELECT toc FROM books WHERE id=? AND pdf=?", (book_id, str(pdf))).fetchone()
+                if row and row["toc"]:
+                    return Path(row["toc"])
+            except sqlite3.Error as error:
+                self.report(f"无法读取已关联的目录路径：{error}")
+        return pdf.with_suffix(".toc.json")
+
+    def register_discovered(self, pairs, generation):
+        self.register((pdf, toc) for pdf, toc in pairs if self._removed_at.get(document_path(pdf), 0) <= generation)
+
+    def previewed(self, items, generation):
+        outcomes = []
+        for item in items:
+            pdf = document_path(item["pdf_path"])
+            if self._removed_at.get(pdf, 0) > generation:
+                continue
+            if item["ready"]:
+                label = "已预览"
+            else:
+                label = "预览失败" if item["error"] else "待补目录"
+            outcomes.append((label, str(pdf)))
+        try:
+            self.registry.previewed(outcomes)
+            self.changed()
+        except (OSError, sqlite3.Error) as error:
+            self.report(f"书单未保存预览状态：{error}")
+
+    def review_progress(self, book_id, state):
+        if book_id < 0:
+            return
+        key = (book_id, "review")
+        if self.live.get(key) != state:
+            if state is None:
+                self.live.pop(key, None)
+            else:
+                self.live[key] = state
+            self.changed()
+
+    def saved_catalog(self, pdf, toc, book_id):
+        try:
+            with self.db as db:
+                updated = db.execute("UPDATE books SET toc=? WHERE id=?",
+                                     (str(document_path(toc)), self.registry.id_for(pdf, book_id)))
+            if updated.rowcount:
+                self.mark(pdf, "writing", "待预览", book_id=book_id)
+        except (OSError, sqlite3.Error) as error:
+            self.report(f"书单未保存目录路径：{error}")
+
+    def mark(self, pdf, stage, text, *, active=False, book_id=None):
+        try:
+            book_id = self.registry.id_for(pdf, book_id)
+            if book_id < 0:
+                return
+            key = (book_id, stage)
+            if active:
+                self.live[key] = text
+            else:
+                self.live.pop(key, None)
+                self.registry.mark(pdf, book_id=book_id, **{stage: text})
+            self.changed()
+        except (OSError, sqlite3.Error) as error:
+            self.report(f"书籍状态未保存：{error}")
+
+    def add_paths(self, paths, *, reveal=False):
+        filenames = [document_path(p) for p in paths]
+        supplied = {p for p in filenames if p.suffix.lower() == ".json" and p.is_file()}
+        ids = self.register((pdf, toc if toc in supplied else None) for pdf, toc in dropped_pairs(filenames))
+        if ids and reveal:
+            self.show()
+        if ids and self.dock.visible and self.tree is not None:
+            self.refresh()
+            self.tree.selection_set(list(map(str, ids)))
+            self.tree.see(str(ids[0]))
+        return bool(ids)
+
+    def _on_drop(self, event):
+        return COPY if self.add_paths(self.window.tk.splitlist(event.data)) else REFUSE_DROP
+
+    def add(self):
+        paths = filedialog.askopenfilenames(parent=self.window, filetypes=[("PDF 和目录 JSON", "*.pdf *.json")])
+        if paths:
+            self.add_paths(paths)
+
     def selected(self):
-        return [dict(row) for iid in self.tree.selection() if (row := self.db.execute(
-            "SELECT id,pdf,mode,first,last,layout,toc,status FROM books WHERE id=?", (iid,)).fetchone())]
+        ids = self.tree.selection()
+        by_id = {}
+        for offset in range(0, len(ids), 400):
+            batch = ids[offset:offset + 400]
+            marks = ",".join("?" for _ in batch)
+            rows = self.db.execute(
+                f"SELECT id,pdf,mode,first,last,layout,toc,status FROM books WHERE id IN ({marks})", batch)
+            by_id.update((str(row["id"]), dict(row)) for row in rows)
+        return [by_id[iid] for iid in ids if iid in by_id]
+
+    def write_selected(self):
+        books = self.selected()
+        if books:
+            self.use_for_write([(Path(b["pdf"]), Path(b["toc"] or Path(b["pdf"]).with_suffix(".toc.json"))) for b in books])
 
     def active(self, book_id):
         return book_id in self.running or any(b["id"] == book_id for b, _, _ in self.pending)
 
+    def _active_ids(self):
+        return set(self.running) | {book["id"] for book, _, _ in self.pending}
+
     def configure(self):
         books = self.selected()
-        if not books or any(self.active(b["id"]) for b in books):
+        active = self._active_ids()
+        if not books or any(b["id"] in active for b in books):
             return messagebox.showinfo("任务设置","请选择待设置且空闲的书籍。", parent=self.window)
         win = tk.Toplevel(self.window)
         win.title(f"设置所选 {len(books)} 本书")
-        win.transient(self.window)
+        win.transient(self.window.winfo_toplevel())
         win.grab_set()
         book = books[0]
-        mode = tk.StringVar(win, book["mode"])
+        modes = {LOCAL: LOCAL, VISION: VISION, "AI 复核目录": REVIEW}
+        mode = tk.StringVar(win, next(label for label, code in modes.items() if code == book["mode"]))
         layout = tk.StringVar(win, {"auto":"自动","single":"单栏","double":"双栏"}[book["layout"]])
         first, last = (tk.StringVar(win, str(book[k] or "")) for k in ("first","last"))
         toc = tk.StringVar(win, book["toc"])
-        for i,(title,var,values) in enumerate([("任务",mode,(LOCAL,VISION,REVIEW)),("目录栏数",layout,("自动","单栏","双栏")),
+        for i,(title,var,values) in enumerate([("任务",mode,tuple(modes)),("目录栏数",layout,("自动","单栏","双栏")),
                                                ("起始 PDF 页",first,None),("结束 PDF 页",last,None)]):
             ttk.Label(win,text=title).grid(row=i,column=0,padx=8,pady=4,sticky="w")
             field = ttk.Combobox(win,textvariable=var,values=values,state="readonly") if values else ttk.Entry(win,textvariable=var)
@@ -126,35 +639,98 @@ class BookWorkspace:
             with self.db:
                 for item in books:
                     self.db.execute("UPDATE books SET mode=?,first=?,last=?,layout=?,toc=? WHERE id=?",
-                                    (mode.get(),a,b,{"自动":"auto","单栏":"single","双栏":"double"}[layout.get()],
+                                    (modes[mode.get()],a,b,{"自动":"auto","单栏":"single","双栏":"double"}[layout.get()],
                                      toc.get() if len(books)==1 else item["toc"],item["id"]))
             win.destroy()
             self.refresh()
         ttk.Button(win,text="应用到所选书籍",command=save).grid(row=5,columnspan=2,pady=8)
 
-    def start(self):
-        self.window.deiconify()
-        books = [b for b in self.selected() if not self.active(b["id"])]
+    def _ai_send_line(self, book, credentials, restart):
+        import pymupdf
+        from ai_checkpoints import draft_identity, receipt_count, signature
+        from document_request_ui import format_pages
+        from outline_ai import selected_pages
+        identity = pdf_identity(book["pdf"])
+        reference = None
+        with pymupdf.open(book["pdf"]) as reader:
+            pages = selected_pages(book, None, reader.page_count)
+            if book["mode"] == REVIEW:
+                if book.get("review_state") is not None:
+                    from editor_session import restore_state
+                    draft, _, _ = restore_state(book["review_state"])
+                    reference = draft_identity(draft)
+                else:
+                    toc = review_json_path(book)
+                    if toc:
+                        reference = pdf_identity(toc)
+                    elif reader.outline:
+                        reference = EMBEDDED_REFERENCE
+                    else:
+                        raise ValueError("请提供目录 JSON 或带内嵌书签的 PDF。")
+        key = signature(book, identity, credentials[:2], pages, reference)
+        done = 0 if restart else receipt_count(self.db, book, identity, credentials[:2], pages, reference)
+        book.update(request_signature=key, reuse_count=done, restart_ai=restart)
+        saved = f"已完成 {format_pages(pages[:done])} 页，" if done else ""
+        send = f"发送第 {format_pages(pages[done:])} 页" if done < len(pages) else "仅在本机整理"
+        return f"{book['pdf']}  ·  {saved}{send}"
+
+    def start(self, *, restart_ai=False):
+        active = self._active_ids()
+        books = [b for b in self.selected() if b["id"] not in active and (not restart_ai or b["mode"] != LOCAL)]
         if not books:
+            if restart_ai:
+                self.report("请选择已设置 AI 任务的空闲书籍。")
             return
         ai = [b for b in books if b["mode"] != LOCAL]
         credentials = ()
         if ai:
             if any(not b["first"] or not b["last"] for b in ai):
                 return messagebox.showinfo("AI 目录页","请先在任务设置中指定每本书要发送的 PDF 页。",parent=self.window)
-            if not self.editor._ensure_vision(self.start):
-                self.window.withdraw()
+            credentials = (self.profile.base, self.profile.model, "")
+            if not all(credentials[:2]):
+                self.open_settings("service", lambda: self.start(restart_ai=restart_ai))
                 return
-            credentials = self.editor.recognition_profile.credentials()
-            lines = [f"{b['pdf']}  ·  第 {b['first']}–{b['last']} 页" for b in ai]
+            lines, skipped = [], []
+            for b in ai:
+                try:
+                    lines.append(self._ai_send_line(b, credentials, restart_ai))
+                except (ValueError, OSError, RuntimeError, sqlite3.Error) as error:
+                    skipped.append(f"{Path(b['pdf']).name}：{error}")
+                    books.remove(b)
+            if skipped:
+                lines.append("跳过以下书籍：" + "\n" + "\n".join(skipped))
+            if not books:
+                messagebox.showinfo("AI 目录页", "\n".join(lines), parent=self.window)
+                return
+            if any(b["reuse_count"] < b["last"] - b["first"] + 1 for b in books if b["mode"] != LOCAL):
+                try:
+                    credentials = self.profile.credentials()
+                except (ValueError, OSError):
+                    credentials = ()
+                if not credentials or not credentials[2]:
+                    self.open_settings("service", lambda: self.start(restart_ai=restart_ai))
+                    return
+            payload = "仅发送清单中列出的待识别页图。"
+            if any(b["mode"] == REVIEW for b in ai):
+                payload += "复核任务还会发送相关目录条目的标题、层级和页码。"
             if not messagebox.askyesno("发送所选目录页", f"服务：{credentials[0]}\n模型：{credentials[1]}\n"
-                    + "\n".join(lines) + "\n\n这些页将以图片发送，可能产生 API 费用。继续？", parent=self.window):
+                    + "\n".join(lines) + f"\n\n{payload}可能产生 API 费用。继续？", parent=self.window):
                 return
-        with self.db:
-            for b in books:
-                token = uuid4().hex
-                self.db.execute("UPDATE books SET token=?,status='排队中' WHERE id=?",(token,b["id"]))
-                self.pending.append((b,token,credentials if b["mode"]!=LOCAL else ()))
+        from ai_checkpoints import book_lock
+        blocked = []
+        for b in books:
+            try:
+                lock = book_lock(self.path, b["id"]) if b["mode"] != LOCAL else nullcontext()
+                with lock, self.db:
+                    token = uuid4().hex
+                    updated = self.db.execute("UPDATE books SET token=?,status='排队中' WHERE id=?", (token, b["id"]))
+                if updated.rowcount:
+                    b["prefer_existing"] = self.profile.open_bookmarks
+                    self.pending.append((b, token, credentials if b["mode"] != LOCAL else ()))
+            except (OSError, ValueError, sqlite3.Error) as error:
+                blocked.append(f"{Path(b['pdf']).name}：{error}")
+        if blocked:
+            self.report("\n".join(blocked))
         if self.timer is None:
             self.tick()
 
@@ -183,6 +759,9 @@ class BookWorkspace:
                     self.db.execute("UPDATE books SET status=? WHERE id=? AND token=?",(f"启动失败：{error}",book["id"],token))
                 continue
             self.running[book["id"]]=(process,book["mode"],token)
+            with self.db as db:
+                db.execute("UPDATE books SET status='识别中' WHERE id=? AND token=? AND status='排队中'",
+                           (book["id"], token))
         self.refresh()
         if self.pending or self.running:
             self.timer=self.window.after(400,self.tick)
@@ -194,7 +773,8 @@ class BookWorkspace:
                 self.db.execute("UPDATE books SET token=NULL,status='已取消' WHERE id=?",(i,))
 
     def cancel_selected(self):
-        self.cancel_ids([b["id"] for b in self.selected() if self.active(b["id"])])
+        active = self._active_ids()
+        self.cancel_ids([book_id for book_id in map(int, self.tree.selection()) if book_id in active])
         self.refresh()
 
     def remove(self, all_books=False):
@@ -202,29 +782,46 @@ class BookWorkspace:
         if not ids or not messagebox.askyesno("清空列表" if all_books else "移除所选",
                 f"移除 {len(ids)} 本书及其工作区识别结果？对应任务将取消。原 PDF、目录 JSON 和编辑器暂存草稿保留。",parent=self.window):
             return
+        self.removal_generation += 1
+        for iid in ids:
+            row = self.rows.get(str(iid))
+            if row:
+                self._removed_at[document_path(row['pdf'])] = self.removal_generation
         self.cancel_ids(ids)
         with self.db:
             self.db.executemany("DELETE FROM books WHERE id=?", [(i,) for i in ids])
-        self.tree.delete(*map(str,ids))
+        for i in ids:
+            self.live.pop((i, "review"), None)
+            self.live.pop((i, "writing"), None)
+        self.refresh()
 
     def open_book(self):
         books=self.selected()
         if len(books)!=1:
             return
         b=books[0]
-        e=self.editor
+        e=self.get_editor()
+        if e is None:
+            return
         if e.busy or e.task_guard and e.task_guard():
             return messagebox.showinfo("打开校对","当前文件操作结束后即可载入。",parent=self.window)
         try:
             row=self.db.execute("SELECT result FROM books WHERE id=?",(b["id"],)).fetchone()
             result=json.loads(row[0]) if row and row[0] else None
-            pdf=Path(b["pdf"])
+            pdf=document_path(b["pdf"])
             if not pdf.is_file():
                 raise ValueError("PDF 已移动，请重新添加。")
-            if result and (list(pdf_identity(pdf))!=result["identity"] or result["toc_identity"] and
-                           list(pdf_identity(result["toc"]))!=result["toc_identity"]):
-                raise ValueError("源文件已变化，请重新识别。")
-            same=e.draft is not None and e.draft.pdf_path==pdf
+            if result:
+                try:
+                    if (list(pdf_identity(pdf)) != result["identity"] or result["toc_identity"] and
+                            list(pdf_identity(result["toc"])) != result["toc_identity"]):
+                        result = None
+                except OSError:
+                    result = None
+            same=e.draft is not None and document_path(e.draft.pdf_path)==pdf
+            if same and not result and e._draft_identity == pdf_identity(pdf)[1:]:
+                self.set_current_book(b["id"])
+                return
             if e.draft is not None and (not e._apply_auto(report=True) or not e.save_draft()):
                 return
             resume=e.store is not None and e.store.exists(pdf)
@@ -234,8 +831,15 @@ class BookWorkspace:
                     return
                 resume=answer
             if not (same and resume):
-                if not e._set_pdf(pdf):
+                if not e._set_pdf(pdf, book_id=b["id"]):
                     return
+                if e._import_after is not None:
+                    e.window.after_cancel(e._import_after)
+                    e._import_after = None
+                associated = Path(b["toc"]) if b["toc"] else pdf.with_suffix(".toc.json")
+                e.json.set(str(associated) if associated.is_file() else "")
+                e.mode = "edit" if e.json.get() else "generate"
+                e.source_tabs.select(1 if e.mode == "edit" else 0)
                 if resume:
                     if not e.restore_draft():
                         return
@@ -251,9 +855,12 @@ class BookWorkspace:
                     e._refresh()
                     e._update_save_location()
                     e._schedule_draft()
-                elif Path(b["toc"]).is_file():
-                    e.json.set(b["toc"])
+                elif associated.is_file():
                     e.import_json()
+                else:
+                    e.open_pdf_bookmarks(automatic=True)
+            e._book_id = b["id"]
+            self.set_current_book(e._book_id)
             if not resume:
                 from recognition_settings import LAYOUTS, label_for
                 e.column_mode.set(label_for(LAYOUTS, b["layout"]))
@@ -263,21 +870,21 @@ class BookWorkspace:
                 host = e.window.master
                 if isinstance(host.master, ttk.Notebook):
                     host.master.select(host)
-            self.window.withdraw()
-            if result and result["pages"]:
-                parts=result["pages"]
-                available={s["draft"]["toc_pages"][0]:s for s in parts}
-                page=next(iter(available)) if len(parts)==1 else simpledialog.askinteger("AI 复核",
-                        f"选择要对照的目录 PDF 页（{min(available)}–{max(available)}）",parent=e.window)
-                if page in available:
-                    part,_,_=restore_state(available[page])
-                    e._show_recognition_candidates(part,page,(0,0,1,1),pdf_identity(pdf))
+            if not resume and result and result["pages"]:
+                from document_review_ui import offer_document_result
+                offer_document_result(e, result, REVIEW)
         except (ValueError,OSError,RuntimeError) as error:
             messagebox.showerror("打开校对",str(error),parent=self.window)
 
     def close(self):
-        self.cancel_ids(list(self.running)+[b["id"] for b,_,_ in self.pending])
+        self._flush_selection()
+        active_ids = list(self.running) + [b["id"] for b,_,_ in self.pending]
+        if active_ids:
+            self.cancel_ids(active_ids)
+        if self.refresh_after is not None:
+            self.window.after_cancel(self.refresh_after)
         if self.timer is not None:
             self.window.after_cancel(self.timer)
-        self.db.close()
-        self.window.destroy()
+        self.registry.close()
+        self.dock.close()
+        self.get_editor = self.open_settings = self.report = self.use_for_write = self.visibility_changed = None

@@ -90,6 +90,15 @@ class SectionNumberingTests(unittest.TestCase):
         self.assertEqual(self.titles(draft, "section"), ["第一章 基础", "1. 3D动力系统",
                                                         "2. 2020年的研究", "3. 100%概率", "4. L2空间"])
 
+    def test_terminal_separator_in_nested_or_orphan_number_does_not_touch_the_title(self):
+        draft = self.draft([(1, "Overview"), (2, "1.2. Examples with One Parameter"),
+                            (3, "1.2.1. .NET and 3.14"), (3, "1.2.2．稳定性。")])
+        self.assertEqual(self.titles(draft), ["Overview", "1.2 Examples with One Parameter",
+                                             "1.2.1 .NET and 3.14", "1.2.2 稳定性。"])
+        self.assertEqual(self.titles(draft, "preserve"), draft.source_titles)
+        draft = self.draft([(1, "Chapter 1 Methods"), (2, "1.2. Examples with One Parameter")])
+        self.assertEqual(self.titles(draft, "section")[1], "2. Examples with One Parameter")
+
     def test_unknown_or_conflicting_chapter_labels_are_not_guessed(self):
         draft = self.draft([(1, "Chapter I2 Foundations"), (2, "Iteration"),
                             (1, "第一章基础"), (2, "2.3 别章的编号"), (2, "后续")])

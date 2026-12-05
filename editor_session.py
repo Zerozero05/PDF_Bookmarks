@@ -10,11 +10,8 @@ import time
 import zlib
 
 from bookmarks_core import BookmarkError
+from session_cache import document_path as _absolute
 from toc_generation import Draft, DraftEntry, _mapping
-
-
-def _absolute(path):
-    return Path(os.path.abspath(os.path.expanduser(os.fspath(path))))
 
 
 def _path_key(path):
@@ -148,7 +145,15 @@ def restore_state(state):
             entry["target_point"] = tuple(entry["target_point"])
         entries.append(DraftEntry(**entry))
     data["entries"] = entries
-    return Draft(**data), clean["numbering_sources"], clean["options"]
+    sources = clean["numbering_sources"]
+    titles = data.get("source_titles")
+    if titles is not None and (len(titles) != len(entries) or any(
+            source is not None and source != title for source, title in zip(sources, titles))):
+        # Earlier editors reordered rows without reordering this list. Their
+        # per-entry numbering history still follows the surviving row identities.
+        data["source_titles"] = [source if source is not None else entry.title
+                                 for entry, source in zip(entries, sources)]
+    return Draft(**data), sources, clean["options"]
 
 
 def _identity(pdf):
@@ -249,6 +254,9 @@ class DraftStore:
                 if not replace_invalid:
                     raise
                 self._archived_invalid(target)
+        return self._write_state(pdf, target, identity, clean)
+
+    def _write_state(self, pdf, target, identity, clean, *, expected_bytes=None):
         self.root_dir.mkdir(parents=True, exist_ok=True)
         envelope = {"schema_version": 1, "pdf": identity, "state": clean}
         temporary = None
@@ -263,6 +271,8 @@ class DraftStore:
             if _identity(pdf) != identity:
                 raise ValueError("保存期间 PDF 已变化，原恢复草稿保持不变。")
             _ordinary_store(target)
+            if expected_bytes is not None and target.read_bytes() != expected_bytes:
+                raise ValueError("写入书签期间草稿已被修改，请重新载入。")
             os.replace(temporary, target)
             self._archives.pop(target, None)
             return target
@@ -272,10 +282,28 @@ class DraftStore:
 
     def load(self, pdf):
         target = self.path_for(pdf)
+        state, _, _ = self._read_state(pdf, target, _identity(pdf))
+        return state
+
+    def follow_bookmark_write(self, pdf, before, written):
+        """Keep the existing recovery state across our own verified outline-only replacement."""
+        target = self.path_for(pdf)
         _ordinary_store(target)
+        if not target.exists():
+            return
         identity = _identity(pdf)
+        if (identity["size"], identity["mtime_ns"]) != written:
+            raise ValueError("写入书签后 PDF 又已变化，请重新载入。")
+        previous = dict(identity, size=before[0], mtime_ns=before[1])
+        state, saved_identity, raw = self._read_state(pdf, target, identity, previous)
+        if saved_identity != identity:
+            self._write_state(pdf, target, identity, state, expected_bytes=raw)
+
+    def _read_state(self, pdf, target, identity, previous=None):
+        _ordinary_store(target)
         try:
-            envelope = json.loads(target.read_text(encoding="utf8"), object_pairs_hook=_unique_object)
+            raw = target.read_bytes()
+            envelope = json.loads(raw.decode("utf8"), object_pairs_hook=_unique_object)
         except (OSError, UnicodeError, ValueError) as exc:
             raise ValueError(f"无法读取恢复草稿，原文件未改动：{exc}") from None
         if (not isinstance(envelope, dict) or set(envelope) != {"schema_version", "pdf", "state"}
@@ -287,12 +315,12 @@ class DraftStore:
                 or type(saved_identity["size"]) is not int or saved_identity["size"] < 0
                 or type(saved_identity["mtime_ns"]) is not int):
             raise ValueError("恢复草稿的 PDF 标识损坏，原文件未改动。")
-        if saved_identity != identity or _identity(pdf) != identity:
+        if saved_identity not in (identity, previous) or _identity(pdf) != identity:
             raise ValueError("PDF 已变化，不能自动恢复旧草稿；原恢复文件未改动。")
         clean = _validated_state(envelope["state"])
         if _path_key(clean["draft"]["pdf_path"]) != identity["path"]:
             raise ValueError("恢复草稿对应其他 PDF，原文件未改动。")
-        return clean
+        return clean, saved_identity, raw
 
 
 class UndoHistory:

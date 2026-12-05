@@ -19,7 +19,7 @@ class OutlineWorkflowUITests(unittest.TestCase):
         self.select(1)
         self.show(4, toc=False)
         ed = self.editor
-        ed.preview_location_menu.invoke("点击页面设置书签落点")
+        ed.destination_menu.invoke("点击页面设置书签落点")
         ed._region_start(self.event(.25,.35))
         entry = ed.draft.entries[1]
         self.assertEqual(entry.pdf_page,4)
@@ -33,7 +33,7 @@ class OutlineWorkflowUITests(unittest.TestCase):
         self.select(1)
         ed=self.editor
         before=[row.title for row in ed.draft.entries]
-        ed.entry_menu.invoke("粘贴目录文本…")
+        ed.entry_menu.nametowidget(ed.entry_menu.entrycget("批量编辑", "menu")).invoke("粘贴目录文本…")
         dialog=ed._review_windows["paste"]
         source=next(w for w in dialog.body.winfo_children() if isinstance(w,tk.Text))
         source.insert("1.0","1.2 Second topic .... 2")

@@ -50,7 +50,7 @@ class TreeSelectionTests(unittest.TestCase):
     def test_clear_selection_commits_valid_edit_and_leaves_no_implicit_first_row(self):
         self.choose(1)
         self.editor.title.set("updated title")
-        self.editor.entry_menu.invoke("清除选中")
+        self.editor.entry_selection_menu.invoke("清除选中")
         self.root.update()
         self.assertEqual(self.editor.draft.entries[1].title, "updated title")
         self.assertEqual(self.editor.tree.selection(), ())
@@ -82,7 +82,7 @@ class TreeSelectionTests(unittest.TestCase):
             self.assertEqual(len(self.editor.history._states), history)
 
     def test_selection_menus_and_shortcuts_keep_table_mode_and_busy_guards(self):
-        self.editor.entry_menu.invoke("全选当前目录项")
+        self.editor.entry_selection_menu.invoke("全选当前目录项")
         self.assertEqual(len(self.editor.tree.selection()), 4)
         self.editor._set_busy(True)
         self.editor.clear_selection()

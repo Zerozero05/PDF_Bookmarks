@@ -8,6 +8,41 @@ import sys
 from build_info import get_build_info
 
 
+def check_ai(action, output):
+    """Exercise the installed GUI's transport without opening a window or a book."""
+    import json
+    import ssl
+    from threading import Event
+
+    # Create a new report before any request, including the optional paid sample.
+    with Path(output).open("x", encoding="utf-8") as report:
+        result = {"action": action, "ok": False}
+        try:
+            context = ssl.create_default_context()
+            if not context.check_hostname or context.verify_mode != ssl.CERT_REQUIRED:
+                raise ValueError("HTTPS 证书或主机名校验未启用。")
+            if action != "tls":
+                from config_manager import read_config, settings_path
+                from recognition_settings import RecognitionPreferences
+                from vision_review import list_models, official_vision_models, probe_service
+                path = settings_path()
+                base, model, key = RecognitionPreferences(read_config(path), path).credentials()
+                if action == "models":
+                    names, _ = list_models(base, key, Event())
+                    result.update(count=len(names), configured_model_listed=model in names,
+                                  official_matches=[name for name in official_vision_models(base) if name in names])
+                elif action == "sample":
+                    result["message"] = probe_service(base, model, key, Event())
+            result["ok"] = True
+        except ValueError as error:
+            result["error"] = str(error)
+        except OSError as error:
+            result["error"] = f"读取本机凭据或证书失败（{type(error).__name__}）。"
+        json.dump(result, report, ensure_ascii=False, indent=2)
+        report.write("\n")
+    return 0 if result["ok"] else 1
+
+
 def await_update_commit(window, transaction_dir):
     """Keep PDF tasks disabled until the helper durably commits this update."""
     from updater import UpdateError
@@ -29,10 +64,21 @@ def await_update_commit(window, transaction_dir):
 def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-info-json", metavar="PATH", help="write embedded build identity and exit")
+    parser.add_argument("--check-ai", nargs=2, metavar=("ACTION", "NEW_REPORT.json"),
+                        help="check TLS, list account models, or send the built-in image (tls/models/sample)")
     parser.add_argument("--update-transaction", metavar="PATH")
     parser.add_argument("--update-token")
     parser.add_argument("paths", nargs="*")
     args = parser.parse_args(arguments)
+    if args.check_ai:
+        action, output = args.check_ai
+        if (action not in {"tls", "models", "sample"} or Path(output).suffix.lower() != ".json"
+                or args.paths or args.build_info_json or args.update_transaction or args.update_token):
+            parser.error("--check-ai requires tls, models or sample and a new JSON report, without other actions")
+        try:
+            return check_ai(action, output)
+        except OSError:
+            return 1
     info = get_build_info()
     if args.build_info_json:
         from updater.journal import atomic_json

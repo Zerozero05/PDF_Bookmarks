@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import math
 import os
 from pathlib import Path
 import queue
+import time
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
@@ -16,12 +18,14 @@ from gui_support import (PreviewWheel, delete_written_toc, dropped_pairs, load_s
                          preview_photo, render_page, restore_preview_anchor, save_settings, settings_path,
                          toc_file_signature)
 from ui_theme import (DetailTransition, add_tooltip, animate_workspace_marker, apply_app_icon,
-                      apply_theme, apply_ui_scale, intake_card, refresh_theme_widgets, workspace_header)
+                      apply_theme, apply_ui_scale, intake_card, refresh_command_menu, refresh_theme_widgets, workspace_header)
 from help_dialog import show_help
 from ui_layout import ColumnMemory, PaneMemory
 from window_controls import TitlebarPin
 from shortcut_keys import ShortcutProfile
-from session_cache import SessionCache, pdf_identity
+from session_cache import SessionCache, document_path, pdf_identity
+
+_DRAFT_WRITE_WARNING = "书签已写入，原恢复草稿已保留。"
 
 
 class BookmarkWindow:
@@ -47,9 +51,18 @@ class BookmarkWindow:
         self.events = queue.Queue()
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pdf-bookmarks")
         self.busy = self.closed = False
+        self._starting = True
+        self._closing_app = False
+        self._empty_after = None
         self._resize_after = None
+        self._resize_last = 0.0
+        self._resize_count = 0
+        self._requested_size = None
         self._workspace_size = None
         self.editor = None
+        self._accepted_input = None
+        self._write_book_ids = {}
+        self._preview_generation = 0
         self.editor_settings = {key: settings[key] for key in
                                 ("editor_geometry", "editor_topmost", "toc_save_mode", "toc_save_dir",
                                  "editor_confirm_multi_delete", "focus_mode", "editor_focus_mode",
@@ -62,7 +75,7 @@ class BookmarkWindow:
         self._bookmark_list_item = None
         self.file_search = tk.StringVar(master=root)
         self.file_filter = tk.StringVar(master=root, value="全部")
-        self.file_filter_status = tk.StringVar(master=root, value="显示 0 / 共 0 本")
+        self.file_filter_status = tk.StringVar(master=root, value="共 0 本")
         self._file_filter_after = None
         self._file_details = None
         self._removed_files = set()
@@ -126,60 +139,69 @@ class BookmarkWindow:
         if self.titlebar_pin.native is None:
             nav = self.command_buttons[0].master
             self.titlebar_pin.button.place_forget()
-            self.titlebar_pin.button.grid(in_=nav, row=0, column=8, padx=(6, 0))
+            self.titlebar_pin.button.grid(in_=nav, row=0, column=9, padx=(6, 0))
         self._theme_caption()
         refresh_theme_widgets(root)
         self._apply_topmost()
         self._register_drop()
         self._variable_traces = []
-        for variable in (self.mode, self.pdf, self.toc, self.folder, self.recursive,
-                         self.existing, self.backup, self.backup_dir, self.clear_cache, self.delete_toc):
+        for variable in (self.mode, self.pdf, self.toc, self.folder, self.recursive, self.delete_toc):
             self._variable_traces.append((variable, variable.trace_add("write", self._invalidate)))
+        for variable in (self.existing, self.backup, self.backup_dir, self.clear_cache):
+            self._variable_traces.append((variable, variable.trace_add("write", self._write_preferences_changed)))
         self._variable_traces.append((self.topmost, self.topmost.trace_add("write", self._apply_topmost)))
         self._variable_traces.append((self.focus_mode, self.focus_mode.trace_add("write", self._focus_changed)))
         for variable in (self.file_search, self.file_filter):
             self._variable_traces.append((variable, variable.trace_add("write", self._filter_file_items)))
+        self._starting = False
+        self._open_editor(from_library=True)
         if initial_paths:
-            self._handle_drop_paths(initial_paths)
+            incoming = [document_path(path) for path in initial_paths]
+            if any(path.is_dir() for path in incoming) or sum(path.suffix.lower() == ".pdf" for path in incoming) > 1:
+                self.queue_dropped_files(incoming)
+            else:
+                self.editor._handle_drop_paths(incoming)
         root.protocol("WM_DELETE_WINDOW", self._close)
         self._poll_after = root.after(80, self._poll)
 
     def _build(self):
-        self.workspace_tabs = ttk.Notebook(self.root, style="WorkspaceBody.TNotebook", takefocus=False)
+        from book_dock import BookDock
+        from book_workspace_ui import BookWorkspace
+        self.book_dock = BookDock(self.root)
+        self.book_workspace = BookWorkspace(self.book_dock, settings_path(self.settings_path).parent / "books.sqlite3",
+                                            self.recognition_profile, open_editor=self._library_editor,
+                                            open_settings=self._show_recognition_settings, report=self.status.set,
+                                            use_for_write=self._library_write)
+        self.workspace_tabs = ttk.Notebook(self.book_dock.host, style="WorkspaceBody.TNotebook", takefocus=False)
+        self.book_dock.content = self.workspace_tabs
         self.workspace_tabs.place(x=0, y=0)
-        self.root.bind("<Configure>", self._resize_workspace, add="+")
+        self._resize_tag = f"BookmarkClient{id(self)}"
+        self.root.bindtags((self._resize_tag, *self.root.bindtags()))
+        self._resize_binding = self.root.bind_class(self._resize_tag, "<Configure>", self._resize_workspace)
         self.main_page = ttk.Frame(self.workspace_tabs)
         self.editor_page = ttk.Frame(self.workspace_tabs)
-        self.workspace_tabs.add(self.main_page, text="主界面 · 预览与写入")
-        self.workspace_tabs.add(self.editor_page, text="目录工作台 · 生成与编辑")
-        self._active_workspace = str(self.main_page)
+        self.workspace_tabs.add(self.editor_page, text="目录工作台")
+        self.workspace_tabs.add(self.main_page, text="批量写入")
+        self._active_workspace = str(self.editor_page)
         self._tab_transition = DetailTransition(self.workspace_tabs)
         self.workspace_tabs.bind("<<NotebookTabChanged>>", self._workspace_changed)
         from recognition_settings import SettingsHost
         self.recognition_settings = SettingsHost(self.workspace_tabs, self.recognition_profile,
                                                  self._recognition_defaults_changed)
         nav = ttk.Frame(self.root, style="Toolbar.TFrame", padding=(12, 3))
+        self.library_button = ttk.Button(nav, text="书籍工作区", command=self.book_workspace.toggle,
+                                         style="Disclosure.TButton")
+        self.library_button.grid(row=0, column=0, padx=(0, 8))
+        self.book_dock.focus_anchor = self.library_button
+        self.book_workspace.visibility_changed = self._display_workspace_selection
         self._build_menus(nav)
-        ttk.Separator(nav, orient="vertical").grid(row=0, column=3, sticky="ns", padx=(8, 10), pady=6)
-        nav.columnconfigure(6, weight=1)
-        self.nav_buttons = []
-        for column, (label, role, command) in enumerate((
-                ("书签写入", "Write", lambda: self._select_workspace(self.main_page)),
-                ("目录校对", "Review", lambda: self._select_workspace(self.editor_page)),
-                ("识别设置", "Settings", self._open_global_settings))):
-            button = ttk.Button(nav, text=label, command=command, style=role + ".Navigation.TButton")
-            button.grid(row=0, column=column + 4 if column < 2 else 7, padx=2)
-            self.nav_buttons.append(button)
-        for index, button in enumerate(self.nav_buttons):
-            for sequence, step in (("<Left>", -1), ("<Right>", 1)):
-                neighbor = self.nav_buttons[(index + step) % len(self.nav_buttons)]
-                button.bind(sequence, lambda event, target=neighbor: target.focus_set())
-        self.nav_buttons[0].state(["selected"])
-        # A separate strip can put settings at the far edge without inserting
-        # dummy tabs into keyboard traversal. Let the font determine its height.
+        nav.columnconfigure(7, weight=1)
+        self.settings_button = ttk.Button(nav, text="识别设置", command=self._open_global_settings,
+                                          style="Settings.Navigation.TButton")
+        self.settings_button.grid(row=0, column=8, padx=2)
         nav.place(x=0, y=0, relwidth=1)
         nav.bind("<Configure>", self._fit_navigation)
-        header = workspace_header(self.main_page, "书签写入", "Write")
+        header = workspace_header(self.main_page, "批量写入", "Write")
         self.current_book_label = ttk.Label(header, text=self.current_book.get(),
                                             style="Write.DocumentName.TLabel", width=1, anchor="w")
         self.current_book_label.grid(row=0, column=1, sticky="ew")
@@ -195,6 +217,8 @@ class BookmarkWindow:
         self.queue_toggle.grid(row=0, column=2, padx=(4, 0))
         self.queue_toggle.grid_remove()
         self.file_path_button.grid_configure(column=3)
+        self.queue_back = ttk.Button(header, text="返回目录工作台", command=lambda: self._select_workspace(self.editor_page))
+        self.queue_back.grid(row=0, column=4, padx=(6, 0))
         self._current_file_tip = add_tooltip(self.file_path_button, self.file_detail.get())
         self._current_book_tip = add_tooltip(self.current_book_label, self.file_detail.get())
 
@@ -275,11 +299,17 @@ class BookmarkWindow:
         add_tooltip(self.write_options_button, "展开已有书签策略、备份和清理选项；收起不改变当前设置。")
         ttk.Label(actions, textvariable=self.status, width=1, wraplength=410, justify="left",
                   style="BarDetail.TLabel").grid(row=0, column=1, sticky="ew")
-        self.selection_label = ttk.Label(actions, textvariable=self.selection_status, style="BarDetail.TLabel")
+        self.write_impact = tk.StringVar(actions)
+        self.selection_label = ttk.Label(actions, textvariable=self.write_impact, style="BarDetail.TLabel")
         self.selection_label.grid(row=0, column=2, padx=10)
+        self._selection_tip = add_tooltip(self.selection_label, "")
         self.write_button = ttk.Button(actions, text="写入已勾选的 0 本", command=self._write, width=18,
                                         style="Secondary.TButton", state="disabled")
         self.write_button.grid(row=0, column=3)
+        def fit_write_summary(event):
+            room = event.width - self.write_options_button.winfo_reqwidth() - self.write_button.winfo_reqwidth()
+            self.selection_label.configure(wraplength=max(110, min(400, room - 150)))
+        actions.bind("<Configure>", fit_write_summary)
 
         body.pack(fill="both", expand=True)
         select = self._queue_tools = ttk.Frame(files)
@@ -308,8 +338,10 @@ class BookmarkWindow:
         self.file_filter_combo = ttk.Combobox(filter_row, textvariable=self.file_filter, state="readonly", width=9,
                                               values=("全部", "缺少 JSON", "预览失败", "待写入", "写入失败", "已写入"))
         self.file_filter_combo.grid(row=0, column=2, padx=4)
-        ttk.Button(filter_row, text="清除", width=4, style="Secondary.TButton",
-                   command=self._clear_file_filters).grid(row=0, column=3)
+        self.clear_file_filter_button = ttk.Button(filter_row, text="清除", width=4, style="Secondary.TButton",
+                                                   command=self._clear_file_filters)
+        self.clear_file_filter_button.grid(row=0, column=3)
+        self.clear_file_filter_button.grid_remove()
         add_tooltip(self.file_search_entry, "按 PDF 书名筛选，不改变配对和写入勾选。Ctrl+A 全选列表时会清除筛选；全勾选始终包含隐藏项目。")
         add_tooltip(self.file_filter_combo, "筛选仅改变显示；隐藏项目的写入勾选仍然有效。双击状态或右键可查看单本处理详情。")
         self.file_tree = ttk.Treeview(files, columns=("checked", "name", "state"), show="headings", height=15, selectmode="extended")
@@ -421,7 +453,7 @@ class BookmarkWindow:
         self.command_buttons = []
         for index, label in enumerate(("编辑", "视图", "帮助")):
             button = ttk.Menubutton(nav, text=label, direction="below", style="Command.TMenubutton")
-            button.grid(row=0, column=index, padx=1)
+            button.grid(row=0, column=index + 1, padx=1)
             self.command_buttons.append(button)
         for index, button in enumerate(self.command_buttons):
             for key, step in (("<Left>", -1), ("<Right>", 1)):
@@ -447,11 +479,15 @@ class BookmarkWindow:
         self.view_menu.add_checkbutton(label="专注模式", variable=self._view_focus_mode,
                                        command=self._set_active_focus_mode)
         self.view_menu.add_command(label="恢复本页默认布局", command=self._reset_active_layout)
+        self.view_menu.add_separator()
+        self.view_menu.add_command(label="批量写入…", command=self.open_write_queue)
         self.help_menu = tk.Menu(help_button, tearoff=False)
         self.help_menu.add_command(label="操作说明与快捷键…", command=self._show_help, accelerator="F1")
         self.help_menu.add_separator()
         self.help_menu.add_command(label="版本与更新…", command=self._show_updates)
         self.help_menu.insert_command(1, label="自定义快捷键…", command=self._show_shortcuts)
+        for menu in (self.edit_menu, self.view_menu, self.help_menu, self.theme_menu, self.ui_scale_menu):
+            menu._pdf_command_menu = True
         for button, menu in zip(self.command_buttons, (self.edit_menu, self.view_menu, self.help_menu)):
             button.configure(menu=menu)
 
@@ -478,7 +514,7 @@ class BookmarkWindow:
 
     def _return_from_commands(self, event=None):
         target = self._command_target()
-        (target or self.nav_buttons[0]).focus_set()
+        (target or self.library_button).focus_set()
         return "break"
 
     def _show_shortcuts(self):
@@ -494,8 +530,10 @@ class BookmarkWindow:
 
     def _fit_navigation(self, event):
         if event.height != getattr(self, "_navigation_height", 0):
-            self._navigation_height = event.height
+            self._navigation_height = self.book_dock.top = event.height
             self.workspace_tabs.configure(padding=(0, event.height, 0, 0))
+            if self.book_dock.visible:
+                self.book_dock.layout()
 
     def _open_global_settings(self):
         host = self.recognition_settings
@@ -506,7 +544,7 @@ class BookmarkWindow:
                     host.return_page = self.workspace_tabs.select()
                     self._select_workspace(host.page)
             return
-        self._show_recognition_settings()
+        self._show_recognition_settings("rules")
 
     def _show_recognition_settings(self, section="service", resume=None):
         if not self.closed and not self._workspace_busy():
@@ -517,6 +555,17 @@ class BookmarkWindow:
                 refresh_theme_widgets(self.recognition_settings.page)
 
     def _recognition_defaults_changed(self):
+        self.editor_settings["editor_confirm_multi_delete"] = self.recognition_profile.confirm_multi_delete
+        defaults = self.recognition_profile.write_defaults
+        if defaults != self._write_defaults():
+            self._updating = True
+            try:
+                self.existing.set("替换已有书签" if defaults["existing"] == "replace" else "跳过已有书签（默认）")
+                self.backup.set(defaults["backup"])
+                self.clear_cache.set(defaults["clear_cache"])
+            finally:
+                self._updating = False
+            self._write_preferences_changed()
         if self.editor is not None and not self.editor.closed:
             self.editor.recognition_defaults_changed()
 
@@ -530,7 +579,7 @@ class BookmarkWindow:
         getattr(editor, action)()
 
     def _select_workspace(self, page):
-        reading_directory = (not self.busy and getattr(self.editor, "_active_action", None) == "draft"
+        reading_directory = (not self.busy and getattr(self.editor, "_active_action", None) in ("draft", "ai_document", "locate_missing")
                              and page in (self.main_page, self.editor_page))
         if self.closed or self._workspace_busy() and not reading_directory:
             return "break"
@@ -541,11 +590,21 @@ class BookmarkWindow:
             if not editor._apply_auto(report=True):
                 return "break"
             editor._close_inline()
-        if page is self.editor_page:
-            self._open_editor()
+        if page is self.editor_page and (self.editor is None or self.editor.closed):
+            self._open_editor(from_library=True)
         else:
             self.workspace_tabs.select(page)
         return "break"
+
+    def open_write_queue(self):
+        self._select_workspace(self.main_page)
+
+    def queue_dropped_files(self, paths):
+        self.open_write_queue()
+        if self.workspace_tabs.select() != str(self.main_page) or self.busy:
+            return False
+        self._handle_drop_paths(paths)
+        return True
 
     def _switch_workspace(self, _event=None):
         host = self.recognition_settings
@@ -618,6 +677,7 @@ class BookmarkWindow:
         else:
             self._list_commands(editor)
         if editor is None:
+            refresh_command_menu(self.edit_menu)
             return
         available = editor is not None and not self.closed and not self._workspace_busy()
         self.edit_menu.add_separator()
@@ -628,6 +688,7 @@ class BookmarkWindow:
         self.edit_menu.add_separator()
         self.edit_menu.add_command(label="查找目录…", command=lambda: self._editor_action("focus_search"),
                                    accelerator=self.shortcut_profile.key("find"), state="normal" if available else "disabled")
+        refresh_command_menu(self.edit_menu)
 
     def _set_update_offer(self, offer):
         label = "版本与更新…"
@@ -700,6 +761,7 @@ class BookmarkWindow:
         settings_active = self.workspace_tabs.select() == str(self.recognition_settings.page)
         for label in ("专注模式", "恢复本页默认布局"):
             self.view_menu.entryconfigure(label, state="disabled" if settings_active else "normal")
+        refresh_command_menu(self.view_menu)
 
     def _set_active_focus_mode(self):
         self.focus_mode.set(self._view_focus_mode.get())
@@ -873,26 +935,41 @@ class BookmarkWindow:
     def _resize_workspace(self, event):
         if event.widget is not self.root or self.closed:
             return
-        if self._resize_after is not None:
-            self.root.after_cancel(self._resize_after)
-            self._resize_after = None
         size = event.width, event.height
-        minimum = self.root.minsize()
+        if size == self._requested_size:
+            return
+        self._requested_size = size
         if self._workspace_size is None or any(
-                current == limit and previous > current
-                for current, previous, limit in zip(size, self._workspace_size, minimum)):
-            # At a minimum dimension, bring edge actions back into view immediately.
+                current == minimum and current < previous
+                for current, minimum, previous in zip(size, self.root.minsize(), self._workspace_size)):
+            if self._resize_after is not None:
+                self.root.after_cancel(self._resize_after)
             self._layout_workspace()
-        elif size != self._workspace_size:
-            # Keep border dragging responsive instead of laying out every pixel.
-            self._resize_after = self.root.after(80, self._layout_workspace)
+            return
+        self._resize_last = time.monotonic()
+        self._resize_count += 1
+        if self._resize_after is None:
+            self._resize_after = self.root.after(24, self._flush_resize)
+
+    def _flush_resize(self, checked_queue=False):
+        # A backed-up native loop can deliver fresh input just before this timer.
+        # Sample a few distinct sizes together, or finish promptly when input stops.
+        remaining = math.ceil((self._resize_last + 0.024 - time.monotonic()) * 1000)
+        if self._resize_count < 3 and remaining > 0:
+            self._resize_after = self.root.after(remaining, self._flush_resize)
+        elif self._resize_count < 3 and not checked_queue:
+            # Pick up pending geometry events without waiting for every child to repaint.
+            self._resize_after = self.root.after(0, self._flush_resize, True)
+        else:
+            self._layout_workspace()
 
     def _layout_workspace(self):
         self._resize_after = None
+        self._resize_count = 0
         if not self.closed:
             size = self.root.winfo_width(), self.root.winfo_height()
             if size != self._workspace_size:
-                self.workspace_tabs.place_configure(width=size[0], height=size[1])
+                self.book_dock.layout()
                 self._workspace_size = size
 
     def _set_theme(self):
@@ -922,6 +999,10 @@ class BookmarkWindow:
         ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=3)
         entry = ttk.Entry(frame, textvariable=variable)
         entry.grid(row=row, column=1, columnspan=columns - 2, sticky="ew", pady=3)
+        if variable is self.pdf or variable is self.toc:
+            save_input = lambda _event: self._register_single_input(explicit_toc=variable is self.toc)
+            entry.bind("<FocusOut>", save_input)
+            entry.bind("<Return>", save_input)
         button = ttk.Button(frame, text="浏览…", command=command)
         button.grid(row=row, column=columns - 1, padx=(8, 0), pady=3)
         self.inputs.extend((entry, button))
@@ -988,14 +1069,14 @@ class BookmarkWindow:
         self.editor_settings["editor_topmost"] = self.topmost.get()
 
     def _workspace_changed(self, _event=None):
-        if self.closed:
+        if self.closed or self._starting or self._closing_app:
             return
         selected = self.workspace_tabs.select()
         if selected == str(self.editor_page) and (self.editor is None or self.editor.closed):
             if self.busy:
                 self.workspace_tabs.select(self.main_page)
                 return
-            self._open_editor()
+            self._open_editor(from_library=True)
             if self.editor is None:
                 return
         if selected == self._active_workspace:
@@ -1014,13 +1095,22 @@ class BookmarkWindow:
             if self.editor is not None and not self.editor.closed:
                 self.editor._persist_settings()
         self._active_workspace = selected
-        for button, page in zip(self.nav_buttons, (self.main_page, self.editor_page, host.page)):
-            button.state(["selected"] if selected == str(page) else ["!selected"])
+        self._display_workspace_selection(self.book_dock.visible)
         animate_workspace_marker(self.workspace_tabs, self._tab_transition)
 
+    def _display_workspace_selection(self, shelf_open):
+        self.library_button.state(["selected"] if shelf_open else ["!selected"])
+        selected = self.workspace_tabs.select()
+        self.settings_button.state(["selected"] if selected == str(self.recognition_settings.page) else ["!selected"])
+
     def _editor_closed(self):
-        self.workspace_tabs.select(self.main_page)
-        self._workspace_changed()
+        if not self._closing_app and not self.closed and self._empty_after is None:
+            self._empty_after = self.root.after_idle(self._reopen_workbench)
+
+    def _reopen_workbench(self):
+        self._empty_after = None
+        if not self.closed and self._active_editor() is None and self.workspace_tabs.select() == str(self.editor_page):
+            self._open_editor(from_library=True)
 
     def _editor_task_blocked(self):
         return self.busy
@@ -1032,13 +1122,24 @@ class BookmarkWindow:
         path = Path(path)
         self.last_dir = str(path if path.is_dir() else path.parent)
 
+    def _register_single_input(self, force=False, explicit_toc=False):
+        pdf, toc = self.pdf.get().strip(), self.toc.get().strip()
+        if pdf and (force or (pdf, toc) != self._accepted_input):
+            if self.book_workspace.register([(pdf, toc if explicit_toc else None)]):
+                self._accepted_input = (pdf, toc)
+
     def _choose_pdf(self):
-        path = filedialog.askopenfilename(title="选择原 PDF", initialdir=self._initialdir(), filetypes=[("PDF", "*.pdf")])
-        if path:
+        paths = filedialog.askopenfilenames(title="选择原 PDF（可多选）", initialdir=self._initialdir(), filetypes=[("PDF", "*.pdf")])
+        if len(paths) > 1:
+            self._handle_drop_paths(paths)
+            return True
+        if paths:
+            path = paths[0]
             self._remember_path(path)
             self.pdf.set(path)
             sidecar = Path(path).with_suffix(".toc.json")
             self.toc.set(str(sidecar) if sidecar.is_file() else "")
+            self._register_single_input(force=True)
             return True
         return False
 
@@ -1047,6 +1148,7 @@ class BookmarkWindow:
         if path:
             self._remember_path(path)
             self.toc.set(path)
+            self._register_single_input(force=True, explicit_toc=True)
             return True
         return False
 
@@ -1072,15 +1174,36 @@ class BookmarkWindow:
             return True
         return False
 
-    def _open_editor(self, generate=False):
+    def _library_editor(self):
+        if self._workspace_busy():
+            self.status.set("当前文件操作结束后即可打开另一本书。")
+            return None
+        if self.editor is not None and not self.editor.closed and not self.editor._apply_auto(report=True):
+            return None
+        self._open_editor(from_library=True)
+        return self.editor
+
+    def _library_write(self, pairs):
+        if self._workspace_busy():
+            self.status.set("当前文件操作结束后即可加入写入队列。")
+            return
+        if self._active_editor() is not None and not self.editor._apply_auto(report=True):
+            return
+        self._select_workspace(self.main_page)
+        if self.workspace_tabs.select() != str(self.main_page):
+            return
+        valid = [(pdf, toc) for pdf, toc in pairs if pdf.is_file()]
+        if not valid:
+            self.status.set("所选 PDF 无法访问，请检查文件位置。")
+            return
+        associations = {self._key(pdf): toc for pdf, toc in valid if toc.is_file()}
+        self._handle_drop_paths([pdf for pdf, _toc in valid], register=False, associations=associations)
+
+    def _open_editor(self, generate=False, from_library=False):
         if self.busy:
             return
         from toc_editor import open_editor
 
-        dialog = getattr(self.editor, "window", self.editor)
-        if dialog is not None and dialog.winfo_exists():
-            self.workspace_tabs.select(self.editor_page)
-            return
         pdf, toc = self.pdf.get().strip(), self.toc.get().strip()
         if self.mode.get() != "single":
             pdf, toc = None, None
@@ -1088,6 +1211,28 @@ class BookmarkWindow:
             if iid is not None:
                 item = self.items[iid]
                 pdf, toc = item["pdf_path"], item["toc_path"]
+        if from_library:
+            pdf = toc = None
+        elif self.mode.get() == "single":
+            self._register_single_input(explicit_toc=True)
+        dialog = getattr(self.editor, "window", self.editor)
+        if dialog is not None and dialog.winfo_exists() and not self.editor.closed:
+            same_draft = pdf and self.editor._already_editing(pdf)
+            load_toc = toc and self.editor._loaded_json != document_path(toc)
+            if pdf and (not same_draft or generate or load_toc):
+                if self.editor.busy or not self.editor._apply_auto(report=True):
+                    return
+                if generate:
+                    if not self.editor._set_pdf(pdf):
+                        return
+                    self.editor.json.set("")
+                    self.editor.mode = "generate"
+                    self.editor.source_tabs.select(0)
+                    self.editor.open_pdf_bookmarks(automatic=True)
+                else:
+                    self.editor._handle_drop_paths([pdf, toc] if toc else [pdf])
+            self.workspace_tabs.select(self.editor_page)
+            return
         self._render_token += 1
         self._cancel_preview_render()
         self._preview_key = None
@@ -1099,7 +1244,8 @@ class BookmarkWindow:
                                   task_guard=self._editor_task_blocked, theme_var=self.theme,
                                   on_theme_changed=self._set_theme, topmost_var=self.topmost,
                                   focus_var=self.focus_mode, recognition_profile=self.recognition_profile,
-                                  open_settings=self._show_recognition_settings)
+                                  open_settings=self._show_recognition_settings, book_workspace=self.book_workspace,
+                                  output_host=self)
         if self.editor is not None:
             self._bind_workspace_navigation(self.editor.window)
             self.workspace_tabs.select(self.editor_page)
@@ -1118,7 +1264,7 @@ class BookmarkWindow:
     def _editor_saved(self, pdf, toc):
         self.pending_editor_saves.append((Path(pdf), Path(toc)))
         if self.busy:
-            self._append(f"目录已保存：{toc}\n  当前处理结束后自动载入并预览。")
+            self._append(f"目录已保存：{toc}")
         else:
             self._apply_editor_saves()
 
@@ -1127,12 +1273,80 @@ class BookmarkWindow:
             return
         pairs, self.pending_editor_saves = self.pending_editor_saves, []
         for pdf, toc in pairs:
-            self._handle_drop_paths([pdf, toc])
-        self._preview()
+            self.toc_overrides[self._key(pdf)] = toc
+            if self.mode.get() == "single" and self.pdf.get().strip() and self._key(self.pdf.get()) == self._key(pdf):
+                self._updating = True
+                try:
+                    self.toc.set(str(toc))
+                    self._accepted_input = (self.pdf.get(), self.toc.get())
+                finally:
+                    self._updating = False
+            self._invalidate_queued_book(pdf, "目录已保存，待预览", toc_path=toc)
+
+    def _invalidate_queued_book(self, pdf, state, **changes):
+        key = self._key(pdf)
+        for iid, item in self.items.items():
+            if self._key(item["pdf_path"]) == key:
+                item.update(changes, plan=None, ready=False, error=None, state=state,
+                            toc_signature=None, preview_result=None)
+                self._paint_item(iid)
+                if self._bookmark_list_item is not None and self._bookmark_list_item[0] == iid:
+                    self._clear_bookmarks()
+                self.plans = [record["plan"] for record in self.items.values() if record["ready"]]
+                self._update_write_button()
+                break
+
+    def _write_defaults(self):
+        return dict(existing="replace" if self.existing.get() == "替换已有书签" else "skip",
+                    backup=self.backup.get(), clear_cache=self.clear_cache.get())
+
+    def _write_preferences_changed(self, *_):
+        if self._updating:
+            return
+        self.recognition_profile.write_defaults.update(self._write_defaults())
+        if self.recognition_settings.page is not None:
+            self.recognition_settings.page.refresh_write_defaults()
+        sheet = getattr(self.editor, "_write_sheet", None)
+        if sheet is not None:
+            sheet.refresh_defaults(self.current_write_options())
+        self._invalidate()
+
+    def current_write_options(self):
+        defaults = self._write_defaults()
+        return dict(existing=defaults["existing"], backup=defaults["backup"],
+                    backup_dir=self.backup_dir.get().strip() or None, clear_jasminum_cache=defaults["clear_cache"])
+
+    @staticmethod
+    def write_workspace_plan(plan, options, draft_store):
+        result = write_plan(plan, track_pdf_revision=True, **options)
+        if result["status"] == "written" and draft_store is not None:
+            try:
+                draft_store.follow_bookmark_write(plan.pdf_path, *result["pdf_revisions"])
+            except (OSError, ValueError) as error:
+                result["warnings"].append(f"{_DRAFT_WRITE_WARNING}{error}")
+        return result
+
+    def current_write_finished(self, pdf, result):
+        self._append(f"{pdf.name} · {result['message']}")
+        if result.get("backup"):
+            self._append(f"备份：{result['backup']}")
+        for warning in result.get("warnings", []):
+            self._append(warning)
+        if result["status"] == "written":
+            self._invalidate_queued_book(pdf, "PDF 已写入，需重新预览", write_result=result)
 
     def _register_drop(self):
-        for widget in (self.root, self.file_landing, self.intake_card, self.source_tabs, self.file_tree, self.bookmark_tree,
-                       self.image_canvas, self.log, self.empty_files, self.empty_bookmarks, self.empty_page):
+        if not self.root.tk.call("info", "commands", "tkdnd::drop_target"):
+            return
+        widgets = [self.main_page]
+        if hasattr(self.root, "drop_target_register"):
+            self.root.drop_target_register(DND_FILES)
+            self.root.dnd_bind("<<Drop>>", self._on_drop)
+        while widgets:
+            widget = widgets.pop()
+            if isinstance(widget, (tk.Toplevel, tk.Menu)):
+                continue
+            widgets.extend(widget.winfo_children())
             if hasattr(widget, "drop_target_register"):
                 widget.drop_target_register(DND_FILES)
                 widget.dnd_bind("<<Drop>>", self._on_drop)
@@ -1144,18 +1358,18 @@ class BookmarkWindow:
                 and self.editor is not None and not self.editor.closed):
             return self.editor._on_drop(event)
         if self.busy:
-            return REFUSE_DROP
+            return COPY if self.book_workspace.add_paths(self.root.tk.splitlist(event.data)) else REFUSE_DROP
         self._handle_drop_paths(self.root.tk.splitlist(event.data))
         return COPY
 
     @staticmethod
     def _key(path):
-        return str(Path(path).expanduser().absolute()).casefold()
+        return str(document_path(path)).casefold()
 
-    def _handle_drop_paths(self, paths):
+    def _handle_drop_paths(self, paths, *, register=True, associations=None):
         if self.busy:
             return
-        incoming = [Path(path).expanduser().absolute() for path in paths]
+        incoming = list(dict.fromkeys(document_path(path) for path in paths))
         if not incoming:
             return
         for path in incoming:
@@ -1168,18 +1382,19 @@ class BookmarkWindow:
         base = list(self.drop_paths)
         if self.mode.get() == "single" and self.pdf.get().strip():
             base = []
-            pdf = Path(self.pdf.get().strip()).absolute()
+            pdf = document_path(self.pdf.get().strip())
             base.append(pdf)
             if self.toc.get().strip():
-                toc = Path(self.toc.get().strip()).absolute()
+                toc = document_path(self.toc.get().strip())
                 base.append(toc)
                 self.toc_overrides[self._key(pdf)] = toc
         elif self.mode.get() == "batch" and self.folder.get().strip():
-            base.append(Path(self.folder.get().strip()).absolute())
+            base.append(document_path(self.folder.get().strip()))
         pdfs = [path for path in incoming if path.suffix.lower() == ".pdf"]
         jsons = [path for path in incoming if path.suffix.lower() == ".json"]
         if jsons and self.mode.get() != "single":
             base.extend(item["pdf_path"] for item in previous.values())
+        target = None
         if len(pdfs) == len(jsons) == 1:
             self.toc_overrides[self._key(pdfs[0])] = jsons[0]
         elif not pdfs and len(jsons) == 1 and not any(path.is_dir() for path in incoming):
@@ -1187,13 +1402,15 @@ class BookmarkWindow:
             matches = [path for path in base if path.suffix.lower() == ".pdf" and path.stem.casefold() == stem.casefold()]
             selected = self._focused_file()
             if self.mode.get() == "single" and self.pdf.get().strip():
-                target = Path(self.pdf.get().strip()).absolute()
+                target = document_path(self.pdf.get().strip())
             else:
                 target = matches[0] if len({self._key(path) for path in matches}) == 1 else (
                     self.items[selected]["pdf_path"] if selected is not None else None)
             if target is not None:
                 self.toc_overrides[self._key(target)] = jsons[0]
                 base.append(target)
+        if associations:
+            self.toc_overrides.update(associations)
         unique = {}
         for path in base + incoming:
             if path.is_dir() or path.suffix.lower() in {".pdf", ".json"}:
@@ -1201,12 +1418,18 @@ class BookmarkWindow:
         self.drop_paths = list(unique.values())
         pairs = [(pdf, toc) for pdf, toc in self._dropped_file_pairs(self.drop_paths)
                  if self._key(pdf) not in self._removed_files]
+        if register:
+            added = set(pdfs)
+            supplied = set(jsons)
+            self.book_workspace.register((pdf, toc if toc in supplied else None) for pdf, toc in pairs
+                                         if pdf in added or pdf == target or toc in supplied)
         directories = [path for path in self.drop_paths if path.is_dir()]
         self._updating = True
         if len(pairs) == 1 and not directories:
             self.mode.set("single")
             self.pdf.set(str(pairs[0][0]))
             self.toc.set(str(pairs[0][1]) if pairs[0][1] else "")
+            self._accepted_input = (self.pdf.get(), self.toc.get())
         elif len(directories) == 1 and not pairs:
             self.mode.set("batch")
             self.folder.set(str(directories[0]))
@@ -1229,6 +1452,7 @@ class BookmarkWindow:
 
     def _clear_inputs(self):
         self._removed_files.clear()
+        self._accepted_input = None
         self.drop_paths, self.toc_overrides = [], {}
         self.pdf.set("")
         self.toc.set("")
@@ -1273,15 +1497,19 @@ class BookmarkWindow:
             self._file_filter_after = self.root.after_idle(self._filter_file_items)
         self._refresh_file_details(iid)
 
-    def _file_matches_filter(self, item):
-        if self.file_search.get().strip().casefold() not in item["pdf_path"].name.casefold():
+    def _file_filter_values(self):
+        return self.file_search.get().strip().casefold(), self.file_filter.get(), self.existing.get()
+
+    @staticmethod
+    def _file_matches_filter(item, query, mode, existing):
+        if query and query not in item["pdf_path"].name.casefold():
             return False
         return {"全部": True, "缺少 JSON": item["toc_path"] is None,
                 "预览失败": (item.get("preview_result") or {}).get("status") == "预览失败" or bool(item["error"]),
                 "待写入": bool(item["ready"] and item["plan"] is not None and
-                              (self.existing.get() == "替换已有书签" or not item["plan"].existing)),
+                              (existing == "替换已有书签" or not item["plan"].existing)),
                 "写入失败": (item.get("write_result") or {}).get("status") == "failed",
-                "已写入": (item.get("write_result") or {}).get("status") == "written"}.get(self.file_filter.get(), True)
+                "已写入": (item.get("write_result") or {}).get("status") == "written"}.get(mode, True)
 
     def _filter_file_items(self, *_args):
         if self._file_filter_after is not None:
@@ -1289,12 +1517,19 @@ class BookmarkWindow:
             self._file_filter_after = None
         if self.closed:
             return "break"
-        for iid, item in self.items.items():
-            if self._file_matches_filter(item):
-                self.file_tree.move(iid, "", "end")
-            else:
-                self.file_tree.detach(iid)
-        self.file_filter_status.set(f"显示 {len(self.file_tree.get_children())} / 共 {len(self.items)} 本")
+        query, mode, existing = self._file_filter_values()
+        filtered = bool(query or mode != "全部")
+        visible = (tuple(iid for iid, item in self.items.items() if self._file_matches_filter(item, query, mode, existing))
+                   if filtered else tuple(self.items))
+        if visible != self.file_tree.get_children():
+            self.file_tree.set_children("", *visible)
+        if filtered and not self.clear_file_filter_button.winfo_manager():
+            self.clear_file_filter_button.grid()
+        elif not filtered and self.clear_file_filter_button.winfo_manager():
+            self.clear_file_filter_button.grid_remove()
+        count = f"显示 {len(visible)} / 共 {len(self.items)} 本" if filtered else f"共 {len(self.items)} 本"
+        if self.file_filter_status.get() != count:
+            self.file_filter_status.set(count)
         self._update_write_button()
         return "break"
 
@@ -1438,7 +1673,7 @@ class BookmarkWindow:
             return "break"
         self.manifest_tree.selection_set(iid)
         self._manifest_selected()
-        if not self._file_matches_filter(self.items[iid]):
+        if not self._file_matches_filter(self.items[iid], *self._file_filter_values()):
             self._clear_file_filters()
         self._set_queue_visible(True)
         self.file_tree.selection_set(iid)
@@ -1486,10 +1721,20 @@ class BookmarkWindow:
         checked = sum(item['checked'] for item in self.items.values())
         visible = set(self.file_tree.get_children())
         hidden = sum(item["checked"] for iid, item in self.items.items() if iid not in visible)
-        self.selection_status.set(f"选中 {selected} 本 · 勾选写入 {checked} 本" +
-                                  (f"（筛选隐藏 {hidden} 本）" if hidden else ""))
         eligible = self._checked_items()
         writable = len(self._write_targets(eligible))
+        skipped = len(eligible) - writable
+        counts = [f"可写入 {writable} 本"]
+        if skipped:
+            counts.append(f"已有书签，跳过 {skipped} 本")
+        if checked > len(eligible):
+            counts.append(f"待预览 {checked - len(eligible)} 本")
+        if hidden:
+            counts.append(f"筛选隐藏 {hidden} 本")
+        self.selection_status.set(f"选中 {selected} 本 · 勾选写入 {checked} 本" +
+                                  (f"（筛选隐藏 {hidden} 本）" if hidden else ""))
+        self.write_impact.set(" · ".join(counts))
+        self._selection_tip.text = self.selection_status.get()
         ready = bool(eligible) and not self.busy
         label = ("查看跳过原因" if eligible and not writable else
                  "勾选项须先预览" if checked and not writable else f"写入已勾选的 {writable} 本")
@@ -1520,7 +1765,11 @@ class BookmarkWindow:
         if (mode == "single" and not self.pdf.get().strip()) or (mode == "batch" and not self.folder.get().strip()):
             messagebox.showerror("缺少输入", "请选择 PDF 或文件夹。", parent=self.root)
             return
-        snapshot = {"mode": mode, "pdf": self.pdf.get().strip(), "toc": self.toc.get().strip(),
+        if mode == "single":
+            self._register_single_input(explicit_toc=True)
+        self._preview_generation = self.book_workspace.removal_generation
+        snapshot = {"library_generation": self._preview_generation,
+                    "mode": mode, "pdf": self.pdf.get().strip(), "toc": self.toc.get().strip(),
                     "folder": self.folder.get().strip(), "paths": list(self.drop_paths),
                     "overrides": dict(self.toc_overrides), "recursive": self.recursive.get(),
                     "backup_dir": self.backup_dir.get().strip() if self.backup.get() else "",
@@ -1555,6 +1804,8 @@ class BookmarkWindow:
                         paired[self._key(pdf)] = (pdf, toc)
                 pairs = [(pdf, snapshot["overrides"].get(key, toc)) for key, (pdf, toc) in paired.items()]
             pairs = [(pdf, toc) for pdf, toc in pairs if self._key(pdf) not in snapshot.get("removed", ())]
+            if snapshot["mode"] == "batch" or any(path.is_dir() for path in snapshot["paths"]):
+                self.events.put(("library_discovered", ([(pdf, None) for pdf, _ in pairs], snapshot["library_generation"])))
             for index, (pdf, toc) in enumerate(pairs):
                 record = self._record(pdf, toc, snapshot["checked"].get(self._key(pdf), True))
                 iid = f"file_{index}"
@@ -1786,7 +2037,7 @@ class BookmarkWindow:
         existing = "replace" if self.existing.get() == "替换已有书签" else "skip"
         targets = self._write_targets(selected)
         if not targets:
-            messagebox.showinfo("没有待写入文件", "勾选的 PDF 都已有书签，按当前策略会跳过。", parent=self.root)
+            self.status.set(f"勾选的 {len(selected)} 本均已有书签，已按设置跳过。如需替换，请调整写入设置。")
             return
         options = {"backup": self.backup.get(), "backup_dir": (self.backup_dir.get().strip() or None) if self.backup.get() else None,
                    "clear_jasminum_cache": self.clear_cache.get()}
@@ -1819,9 +2070,12 @@ class BookmarkWindow:
         self._preview_key = None
         self._set_busy(True)
         self.status.set("正在校验并原地写入勾选的 PDF…")
-        self.executor.submit(self._write_worker, plans, existing, options, delete_toc, signatures)
+        self._write_book_ids = {iid: self.book_workspace.book_id(plan.pdf_path) for iid, plan in plans}
+        from editor_session import DraftStore
+        store = DraftStore(settings_path(self.settings_path).parent / "editor_drafts")
+        self.executor.submit(self._write_worker, plans, existing, options, delete_toc, signatures, store)
 
-    def _write_worker(self, plans, existing, options, delete_toc=False, signatures=None):
+    def _write_worker(self, plans, existing, options, delete_toc=False, signatures=None, draft_store=None):
         written = skipped = 0
         errors, warnings = [], []
         outcomes, states, details = {}, {}, {}
@@ -1829,7 +2083,7 @@ class BookmarkWindow:
             self.events.put(("write_item", (iid, "正在写入")))
             self.events.put(("write_result", (iid, {"status": "running"})))
             try:
-                result = write_plan(plan, existing=existing, **options)
+                result = self.write_workspace_plan(plan, dict(options, existing=existing), draft_store)
                 outcomes[iid] = result["status"]
                 details[iid] = dict(result, toc_cleanup={"status": "pending" if delete_toc else "not_requested", "path": str(plan.toc_path)})
                 self.events.put(("write_result", (iid, dict(details[iid]))))
@@ -1891,9 +2145,12 @@ class BookmarkWindow:
                 kind, payload = self.events.get_nowait()
                 if kind == "log":
                     self._append(payload)
+                elif kind == "library_discovered":
+                    self.book_workspace.register_discovered(*payload)
                 elif kind == "preview_item":
                     self._put_item(*payload)
                 elif kind == "preview_done":
+                    self.book_workspace.previewed(self.items.values(), self._preview_generation)
                     self.plans = [item["plan"] for item in self.items.values() if item["ready"]]
                     self._set_busy(False)
                     self.status.set(f"已预览 {len(self.plans)} 本；失败 {len(payload)} 本。")
@@ -1938,6 +2195,14 @@ class BookmarkWindow:
                     iid, result = payload
                     if iid in self.items:
                         self.items[iid]["write_result"] = result
+                        pdf = self.items[iid]["pdf_path"]
+                        outcome = result.get("status")
+                        if result.get("pdf_revisions") and self.editor is not None:
+                            self.editor.follow_written_pdf(pdf, result["pdf_revisions"])
+                        labels = {"running": "写入中", "written": "已写入", "skipped": "已跳过", "failed": "写入失败"}
+                        if outcome in labels and iid in self._write_book_ids:
+                            self.book_workspace.mark(pdf, "writing", labels[outcome], active=outcome == "running",
+                                                     book_id=self._write_book_ids[iid])
                         self._refresh_file_details(iid)
                         if self._file_filter_after is None:
                             self._file_filter_after = self.root.after_idle(self._filter_file_items)
@@ -1952,6 +2217,8 @@ class BookmarkWindow:
                         messagebox.showerror("部分文件写入失败", "\n".join(errors[:3]) + "\n详情见处理记录。", parent=self.root)
                     elif warnings:
                         title = "PDF 已写入，清理有提示" if self.delete_toc.get() else "PDF 已写入，缓存清理有提示"
+                        if any(message.startswith(_DRAFT_WRITE_WARNING) for message in warnings):
+                            title = "PDF 已写入，请查看草稿提示"
                         messagebox.showwarning(title, "\n".join(warnings[:3]), parent=self.root)
                     else:
                         self._append(f"处理完成：写入 {written} 本，跳过 {skipped} 本。在 Zotero 中重新打开原附件查看目录。")
@@ -1962,10 +2229,9 @@ class BookmarkWindow:
         self._poll_after = self.root.after(80, self._poll)
 
     def _save_settings(self):
-        save_settings({"backup": self.backup.get(), "backup_dir": self.backup_dir.get().strip(),
-                       "clear_cache": self.clear_cache.get(), "delete_toc": self.delete_toc.get(),
+        save_settings({**self._write_defaults(), "backup_dir": self.backup_dir.get().strip(),
+                       "delete_toc": self.delete_toc.get(),
                        "recursive": self.recursive.get(),
-                       "existing": "replace" if self.existing.get() == "替换已有书签" else "skip",
                        "last_dir": self.last_dir, "topmost": self.topmost.get(),
                        "theme": self.theme.get(), "ui_scale": self.ui_scale.get(),
                        **{name: memory.snapshot() for name, memory in self._layout_memories.items()},
@@ -1986,11 +2252,14 @@ class BookmarkWindow:
         return self.updates
 
     def update_block_reason(self):
+        if self.book_workspace.running or self.book_workspace.pending:
+            return "书籍工作区有后台任务，完成或取消后即可安装更新。"
         if self.busy or self.pending_editor_saves:
             return "请等待 PDF 写入、目录生成或保存任务完成后再安装更新。"
         dialog = getattr(self.editor, "window", self.editor)
-        if dialog is not None and dialog.winfo_exists():
-            return "请先保存并关闭目录校对窗口，避免丢失未保存的修改。"
+        if dialog is not None and dialog.winfo_exists() and (
+                not getattr(self.editor, "embedded", False) or self.editor.draft is not None or self.editor.busy):
+            return "请先保存目录，再点「保存 JSON」旁的箭头，选择「结束本书校对」后安装更新。"
         if self._render_after is not None or (self._render_future is not None and not self._render_future.done()):
             return "请等待当前 PDF 页面预览完成后再安装更新。"
         return ""
@@ -2006,8 +2275,10 @@ class BookmarkWindow:
                     self.workspace_tabs.select(self.editor_page)
                     messagebox.showinfo("目录工作台正在处理", "请等待目录任务结束，或取消识别后再关闭程序。", parent=self.root)
                     return
+                self._closing_app = True
                 self.editor.close()
                 if not self.editor.closed:
+                    self._closing_app = False
                     self.workspace_tabs.select(self.editor_page)
                     return
             else:
@@ -2019,6 +2290,7 @@ class BookmarkWindow:
         except OSError as error:
             messagebox.showwarning("设置未保存", f"无法保存设置：{error}\n本次文件处理结果不受影响。", parent=self.root)
         self.closed = True
+        self.book_workspace.close()
         self.recognition_profile.session_key = ""
         self.recognition_settings.on_saved = self.recognition_settings.resume = None
         self.session_cache.clear()
@@ -2035,6 +2307,12 @@ class BookmarkWindow:
         if self._resize_after is not None:
             self.root.after_cancel(self._resize_after)
             self._resize_after = None
+        self.root.bindtags(tuple(tag for tag in self.root.bindtags() if tag != self._resize_tag))
+        self.root.unbind_class(self._resize_tag, "<Configure>")
+        self.root.deletecommand(self._resize_binding)
+        if self._empty_after is not None:
+            self.root.after_cancel(self._empty_after)
+            self._empty_after = None
         for variable, callback in self._variable_traces:
             variable.trace_remove("write", callback)
         self._variable_traces.clear()
