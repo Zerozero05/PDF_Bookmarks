@@ -603,6 +603,9 @@ def _control_elements(owner, theme_name, palette, settings):
     elements["PdfWorkspace.line"] = {"element create": (
         "image", strip("segment_idle", None, 2, 28), ("selected", strip("segment_mark", p["accent"], 2, 28)),
         {"sticky": ""})}
+    settings["PageView.TButton"] = {"layout": [("PdfZoom.face", {"sticky": "nsew", "children": [
+        ("PdfWorkspace.line", {"side": "bottom", "sticky": ""}),
+        ("Button.padding", {"sticky": "nsew", "children": [("Button.label", {"sticky": ""})]})]})]}
     elements["PdfSettings.rail"] = {"element create": (
         "image", strip("section_idle", None, 14, 3), ("selected", strip("section_mark", p["accent"], 14, 3)),
         {"sticky": ""})}

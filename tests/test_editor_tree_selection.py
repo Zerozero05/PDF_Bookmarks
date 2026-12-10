@@ -47,6 +47,64 @@ class TreeSelectionTests(unittest.TestCase):
         self.assertEqual(set(self.editor.tree.selection()), {"2", "5"})
         self.assertEqual(len(self.editor.draft.entries), 6)
 
+    def test_pending_query_limits_select_all_delete_and_undo(self):
+        self.tree_mode()
+        editor = self.editor
+        editor.draft.entries[2].title = "matching leaf"
+        editor.draft.entries[5].title = "second matching leaf"
+        editor.search_text.set("matching")
+        editor.entry_selection_menu.invoke("全选当前目录项")
+        self.assertEqual(set(editor.tree.selection()), {"2", "5"})
+        editor.delete_entry()
+        self.assertEqual(len(editor.draft.entries), 4)
+        editor.undo()
+        self.assertEqual(len(editor.draft.entries), 6)
+
+    def test_unmatched_old_selection_cannot_delete_a_newly_visible_row(self):
+        self.tree_mode()
+        self.choose(0)
+        before = self.snapshot()
+        for query in ("Row 4", "no results"):
+            editor = self.editor
+            editor.search_text.set(query)
+            editor.delete_entry()
+            self.assertEqual(self.snapshot(), before)
+            self.assertFalse(editor.tree.selection())
+
+    def test_committed_rename_reconciles_filter_without_selecting_a_replacement(self):
+        self.tree_mode()
+        editor = self.editor
+        editor.search_text.set("Row")
+        editor._filter_changed()
+        self.choose(2)
+        editor.title.set("Changed")
+        editor.update_entry()
+        self.assertEqual(editor.draft.entries[2].title, "Changed")
+        self.assertNotIn(2, editor._visible_indices)
+        self.assertFalse(editor.tree.selection())
+        editor.select_all_entries()
+        self.assertNotIn("2", editor.tree.selection())
+
+    def test_next_issue_stays_among_matching_titles_including_empty_result(self):
+        self.tree_mode()
+        editor = self.editor
+        editor.draft.entries[2].title = "Selected chapter"
+        editor.draft.entries[2].pdf_page = None
+        editor.draft.entries[3].pdf_page = None
+        editor.draft.entries[3].confirmed = False
+        editor._refresh()
+        editor.search_text.set("selected")
+        editor.next_issue()
+        self.assertEqual(editor.tree.selection(), ("2",))
+        self.assertEqual(editor.search_text.get(), "selected")
+        editor.next_issue()
+        self.assertEqual(editor.tree.selection(), ("2",))
+        editor.search_text.set("absent")
+        editor.next_issue()
+        self.assertEqual(editor.search_text.get(), "absent")
+        self.assertFalse(editor.tree.selection())
+        self.assertIn("当前筛选范围", editor.status.get())
+
     def test_clear_selection_commits_valid_edit_and_leaves_no_implicit_first_row(self):
         self.choose(1)
         self.editor.title.set("updated title")

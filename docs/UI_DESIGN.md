@@ -1,5 +1,22 @@
 # 界面设计与兼容约定
 
+<a name="review-navigation"></a>
+
+## 查找与跨页核对 · 2026-12-06
+
+书单的查找入口挂在标题行，按需展开。书名、路径和显示状态可以组合匹配；数量留在原处，空结果区直接提供清除。目录工作台在输入停顿后应用标题筛选，保留章节上下文，下一疑点与当前搜索范围一致。书单搜索只读现有行，避免每次击键读取书库或 PDF。设计对照了 Zotero 的库内检索、GNOME 的即时结果、Fluent 的搜索范围提示和 Ant Design 的空结果处理。[Zotero 检索](https://www.zotero.org/support/searching) · [GNOME 搜索](https://developer.gnome.org/hig/patterns/nav/search.html) · [Fluent 搜索框](https://fluent2.microsoft.design/components/web/react/core/searchbox/usage) · [Ant Design 数据列表](https://ant.design/docs/spec/data-list-cn/)
+
+「上一页」继续用于翻相邻页。要回看上一个核对位置，可用 Alt+← 或现有页面显示菜单。只给实际渲染成功的页登记位置，保留本书最近 48 个页码、缩放和滚动坐标；重绘和同页缩放共用一条记录。页面类型沿用主题强调色的短线，目录和预览仅在溢出时显示滚动条。[Okular 浏览历史](https://docs.kde.org/stable_kf6/en/okular/okular/navigating.html) · [SumatraPDF 快捷键](https://www.sumatrapdfreader.org/docs/Keyboard-shortcuts)
+
+| GitHub 项目 | 2026-12-06 查阅状态 | 检查范围与采用理由 |
+| --- | --- | --- |
+| SumatraPDF | 18,131 星，未归档。与本次相关的 DisplayModel 最近更新于 2026-12-05。Windows 原生 C++ 阅读器；GitHub 标记 GPL-3.0，项目另列组件许可。 | 查阅页面滚动状态、导航点及快捷键，用于定义跨页返回和连续重复页的行为。[项目与许可证](https://github.com/sumatrapdfreader/sumatrapdf) · [对应源码](https://github.com/sumatrapdfreader/sumatrapdf/blob/46ee371956d0391e170ff62db016a317a667d864/src/shared/DisplayModel.cpp) |
+| Mozilla PDF.js | 54,245 星，未归档。与本次相关的 pdf_history.js 最近更新于 2026-09-20。Apache-2.0，浏览器 JavaScript，源码构建使用 Node.js 与 gulp。 | 查阅位置提交、后退和前进接口，用于区分浏览历史和目录编辑撤销。两项均在现有 Tk 桌面代码内实现，未安装或运行参考软件。[项目与许可证](https://github.com/mozilla/pdf.js) · [对应源码](https://github.com/mozilla/pdf.js/blob/accd78d0e4d8c48febf756b6cbf674a33aae5c69/web/pdf_history.js) |
+
+中文交互文章补充了搜索入口和结果反馈的设计背景。B 站查阅了 Zotero 检索教程的标题与简介，小红书查阅了公开案例索引与设计师的组件案例，抖音查阅了开放平台的交互建议。视频和图片内容未作逐帧验证，上述具体操作以可核对的阅读器文档及源码为据。[优设搜索设计](https://www.uisdc.com/4-skill-master-search-design) · [B 站检索教程](https://www.bilibili.com/video/BV1aT411r7hB) · [小红书组件案例](https://www.ruoxiwang.net/ui-kit-xiaohongshu-chinese) · [抖音开放平台](https://developer.open-douyin.com/docs/resource/zh-CN/live-interactive-tools/design/interactive-tools-tips)
+
+## 既有工作台设计
+
 目录表默认把空间留给标题、印刷页和实际页。按疑点跳转时，目标仍在筛选结果内就保留筛选。需要逐项确认时才显示整列校对标记和进度线。此处借鉴 GitHub 对审阅进度的独立记录，以及 VS Code 在文档内跳到问题位置的做法。[GitHub 审阅](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/reviewing-proposed-changes-in-a-pull-request) · [VS Code 问题导航](https://code.visualstudio.com/docs/reference/default-keybindings)
 
 底部把「保存 JSON」做成直接动作，箭头收纳另存和位置选项。原地写入前展示实际书名、数量和替换策略。可就地修正的错误留在编辑现场，减少切断操作的弹窗。[Microsoft 拆分按钮](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/buttons) · [Microsoft 确认提示](https://learn.microsoft.com/en-us/windows/win32/uxguide/mess-confirm)

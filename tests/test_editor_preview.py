@@ -98,6 +98,44 @@ class EditorPreviewTests(unittest.TestCase):
             render.assert_not_called()
         self.assertEqual(self.editor._preview_scale, 1.0)
 
+    def test_view_history_restores_zoom_scroll_and_branches_after_going_back(self):
+        editor = self.editor
+        self.show(1)
+        self.zoom(2)
+        editor.canvas.yview_moveto(.3)
+        y = editor.canvas.yview()[0]
+        self.show(2)
+        self.zoom(.5)
+        editor._visit_page(-1)
+        self.spin(lambda: editor._displayed_page == 1)
+        self.assertEqual(editor._preview_scale, 2)
+        self.assertAlmostEqual(editor.canvas.yview()[0], y, delta=.01)
+        editor._visit_page(1)
+        self.spin(lambda: editor._displayed_page == 2)
+        self.assertEqual(editor._preview_scale, 1)
+        editor._visit_page(-1)
+        self.spin(lambda: editor._displayed_page == 1)
+        self.show(2)
+        editor._update_visit_menu()
+        self.assertEqual(editor.preview_fit_menu.entrycget("前往下个浏览位置", "state"), "disabled")
+        self.assertEqual([visit[0] for visit in editor._page_visits], [1, 2])
+
+    def test_history_discards_other_document_and_ignores_rejected_page(self):
+        self.show(1)
+        self.show(2)
+        editor = self.editor
+        editor.preview_page.set("不是页码")
+        editor.show_page()
+        self.assertEqual([visit[0] for visit in editor._page_visits], [1, 2])
+        with tempfile.TemporaryDirectory() as folder:
+            other = Path(folder) / self.pdf.name
+            other.write_bytes(self.pdf.read_bytes())
+            editor.pdf.set(str(other))
+            self.show(1)
+            self.assertEqual([visit[0] for visit in editor._page_visits], [1])
+            editor._update_visit_menu()
+            self.assertEqual(editor.preview_fit_menu.entrycget("返回上个浏览位置", "state"), "disabled")
+
     def test_pointer_zoom_anchor_and_precision_scroll_accumulation(self):
         self.show()
         self.zoom(2.0)

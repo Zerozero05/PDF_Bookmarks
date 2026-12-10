@@ -908,6 +908,70 @@ class WorkspaceTabTests(unittest.TestCase):
         self.assertEqual(Path(editor.pdf.get()), self.pdf)
         self.assertIsNone(editor.draft)
 
+    def test_shelf_search_scopes_selection_and_restores_hidden_books(self):
+        self.root.deiconify()
+        shelf = self.main.book_workspace
+        shelf.show()
+        first = self.folder / "上册" / "Phase Notes.pdf"
+        second = self.folder / "下册" / first.name
+        for path in (first, second):
+            path.parent.mkdir()
+            path.write_bytes(self.pdf.read_bytes())
+        self.assertTrue(shelf.add_paths([first, second]))
+        keys = tuple(map(str, [shelf.book_id(first), shelf.book_id(second)]))
+        original = shelf.tree.get_children()
+        shelf._focus_search()
+        shelf.search_text.set("下册 PHASE")
+        self.spin(lambda: shelf.tree.get_children() == keys[1:])
+        self.assertEqual([row["pdf"] for row in shelf.selected()], [str(second)])
+        shelf.select_all()
+        shelf._update_menu()
+        self.assertEqual(shelf.manage_menu.entrycget("清空列表", "state"), "disabled")
+        shelf.remove(True)
+        shelf._close_search()
+        self.assertEqual(shelf.tree.get_children(), original)
+        self.assertEqual(set(shelf.tree.selection()), set(keys))
+        shelf._focus_search()
+        shelf.search_text.set("一本不存在的书")
+        self.spin(lambda: not shelf.tree.get_children())
+        self.assertTrue(shelf._reset_search.winfo_ismapped())
+        self.assertFalse(shelf.selected())
+        self.assertTrue(shelf.add_paths([self.pdf]))
+        self.assertEqual(shelf.search_text.get(), "")
+        self.assertEqual(shelf.selected()[0]["pdf"], str(self.pdf))
+
+    def test_long_shelf_title_is_fitted_without_changing_search_or_filename(self):
+        self.root.deiconify()
+        shelf = self.main.book_workspace
+        shelf.show()
+        shelf.dock._set_width(170)
+        title = "动力系统中的局部分岔与稳定性理论（第十二章）"
+        pdf = self.folder / (title + ".pdf")
+        pdf.write_bytes(self.pdf.read_bytes())
+        self.assertTrue(shelf.add_paths([pdf]))
+        iid = str(shelf.book_id(pdf))
+        self.spin(lambda: shelf._compact_list and "…" in shelf.tree.set(iid, "compact"))
+        shown, status = shelf.tree.set(iid, "compact").splitlines()
+        self.assertTrue(shown.endswith("…"))
+        self.assertEqual(status, shelf.tree.set(iid, "state"))
+        self.assertLessEqual(shelf._book_font.measure(shown), shelf.tree.bbox(iid, "compact")[2] - 8)
+        shelf._focus_search()
+        shelf.search_text.set("第十二章")
+        self.spin(lambda: shelf.tree.get_children() == (iid,))
+        self.assertEqual(shelf.selected()[0]["pdf"], str(pdf))
+        shelf._close_search()
+        extra = [self.folder / f"非线性动力系统研究生参考资料第{n:02d}卷.pdf" for n in range(25)]
+        for path in extra:
+            path.write_bytes(pdf.read_bytes())
+        self.assertTrue(shelf.add_paths(extra))
+        last = str(shelf.book_id(extra[-1]))
+        shelf.tree.see(last)
+        self.spin(lambda: "…" in shelf.tree.set(last, "compact"))
+        self.assertGreater(shelf.tree.yview()[0], 0)
+        shelf.dock._set_width(560)
+        shelf.tree.see(iid)
+        self.spin(lambda: not shelf._compact_list and shelf.tree.set(iid, "name") == pdf.name)
+
     def test_book_list_adapts_to_selection_and_keeps_full_paths_on_demand(self):
         self.root.deiconify()
         shelf = self.main.book_workspace
@@ -1165,11 +1229,18 @@ class WorkspaceTabTests(unittest.TestCase):
             self.root.update()
             with patch.object(editor, "undo", wraps=editor.undo) as undo, \
                     patch.object(editor, "save_draft", wraps=editor.save_draft) as save:
-                for key in ("z", "s", "f"):
+                for key in ("z", "s"):
                     shelf.tree.event_generate(f"<Control-KeyPress-{key}>")
                     self.root.update()
                 undo.assert_not_called()
                 save.assert_not_called()
+                self.assertIs(self.root.focus_get(), shelf.tree)
+                shelf.tree.event_generate("<Control-f>")
+                self.root.update()
+                self.assertIs(self.root.focus_get(), shelf.search_entry)
+                self.assertFalse(editor.search_entry.winfo_ismapped())
+                shelf.search_entry.event_generate("<Escape>")
+                self.root.update()
                 self.assertIs(self.root.focus_get(), shelf.tree)
                 editor.tree.focus_force()
                 self.root.update()

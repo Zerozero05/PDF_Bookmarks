@@ -20,7 +20,7 @@ from gui_support import (PreviewWheel, delete_written_toc, dropped_pairs, load_s
 from ui_theme import (DetailTransition, add_tooltip, animate_workspace_marker, apply_app_icon,
                       apply_theme, apply_ui_scale, intake_card, refresh_command_menu, refresh_theme_widgets, workspace_header)
 from help_dialog import show_help
-from ui_layout import ColumnMemory, PaneMemory
+from ui_layout import ColumnMemory, PaneMemory, fit_text
 from window_controls import TitlebarPin
 from shortcut_keys import ShortcutProfile
 from session_cache import SessionCache, document_path, pdf_identity
@@ -1862,15 +1862,7 @@ class BookmarkWindow:
         width = label.winfo_width()
         if width > 1:
             font = tkfont.nametofont(ttk.Style(label).lookup("Document.TLabel", "font"), root=self.root)
-            if font.measure(name) > width - 4:
-                low, high = 0, len(name)
-                while low < high:
-                    mid = (low + high + 1) // 2
-                    if font.measure(name[:mid] + "…") <= width - 4:
-                        low = mid
-                    else:
-                        high = mid - 1
-                name = name[:low] + "…"
+            name = fit_text(name, font, width - 4)
         if label.cget("text") != name:
             label.configure(text=name)
 

@@ -6,10 +6,42 @@ import tkinter as tk
 from tkinter import ttk
 
 
+def fit_text(text, font, width):
+    if font.measure(text) <= width:
+        return text
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if font.measure(text[:middle] + "…") <= width:
+            low = middle
+        else:
+            high = middle - 1
+    return text[:low] + "…"
+
+
 def menu_group(parent, label):
     menu = tk.Menu(parent, tearoff=False)
     parent.add_cascade(label=label, menu=menu)
     return menu
+
+
+def overflow_scrollbar(parent, command, *, horizontal=False):
+    """Grid a viewport scrollbar only while the reported extent is clipped."""
+    bar = ttk.Scrollbar(parent, command=command, orient="horizontal" if horizontal else "vertical")
+    shown = False
+
+    def set_range(first, last):
+        nonlocal shown
+        bar.set(first, last)
+        needed = float(first) > 0 or float(last) < 1
+        if needed != shown:
+            shown = needed
+            if needed:
+                bar.grid(row=int(horizontal), column=int(not horizontal), sticky="ew" if horizontal else "ns")
+            else:
+                bar.grid_remove()
+
+    return set_range
 
 
 class PaneMemory:

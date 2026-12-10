@@ -19,7 +19,7 @@ from tkinterdnd2 import COPY, DND_FILES, REFUSE_DROP
 from bookmarks_core import BookmarkError
 from gui_support import PreviewWheel, load_settings, preview_anchor, preview_photo, render_page, restore_preview_anchor
 from session_cache import document_path, pdf_identity
-from ui_layout import ColumnMemory, PaneMemory, menu_group, wrap_controls
+from ui_layout import ColumnMemory, PaneMemory, menu_group, overflow_scrollbar, wrap_controls
 from ui_theme import (DetailTransition, ReviewProgressbar, add_tooltip, apply_app_icon,
                       intake_card, refresh_theme_widgets, workspace_header)
 from editor_session import DraftStore, UndoHistory, restore_state, snapshot_state
@@ -146,10 +146,14 @@ class TocEditor:
         self._render_idle = None
         self._render_context = None
         self._displayed_page = self._displayed_pdf = self._displayed_token = None
+        self._page_visits = []
+        self._visit_document = self._visit_request = None
+        self._visit_index = -1
         self._reveal_target_point = False
         self._visible_indices = set()
         self._review_reasons = {}
         self._issue_refresh_after = None
+        self._search_after = None
         self._applied_filter = None
         self._entry_tokens = {}
         self._tree_rows = {}
@@ -250,6 +254,7 @@ class TocEditor:
         refresh_theme_widgets(self.window)
         self._register_drop()
         self._variable_traces = []
+        self._variable_traces.append((self.search_text, self.search_text.trace_add("write", self._queue_title_search)))
         self._variable_traces.append((self.focus_mode, self.focus_mode.trace_add(
             "write", lambda *_: self._apply_focus_mode(persist=False))))
         self._variable_traces.append((self.pdf, self.pdf.trace_add("write", self._update_book_name)))
@@ -644,9 +649,8 @@ class TocEditor:
         search.bind("<Return>", self._filter_changed)
         search.bind("<KP_Enter>", self._filter_changed)
         search.bind("<Escape>", self._clear_search_key)
-        add_tooltip(search, "输入标题后按 Enter 查找；在此按 Esc 清除标题和状态筛选。")
+        add_tooltip(search, "输入标题即可筛选。Enter 立即应用，Esc 清除筛选并恢复原浏览位置。")
         self._controls.append(search)
-        self._button(filters, "查找", self._filter_changed, width=5).pack(side="left", padx=3)
         filter_options = filters
         for variable, values, width, callback in (
                 (self.filter_mode, ("全部", "待确认", "校对疑点", "低可信", "未知页码"), 8, self._filter_changed),
@@ -678,11 +682,8 @@ class TocEditor:
             self.tree.column(name, width=width, minwidth=112 if name == "title" else width,
                              stretch=name == "title", anchor=anchor)
         self.tree.grid(row=0, column=0, sticky="nsew")
-        vertical = ttk.Scrollbar(tree_frame, command=self.tree.yview)
-        vertical.grid(row=0, column=1, sticky="ns")
-        horizontal = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.tree.xview)
-        horizontal.grid(row=1, column=0, sticky="ew")
-        self.tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        self.tree.configure(yscrollcommand=overflow_scrollbar(tree_frame, self.tree.yview),
+                            xscrollcommand=overflow_scrollbar(tree_frame, self.tree.xview, horizontal=True))
         self.tree.bind("<<TreeviewSelect>>", self._selected)
         self._title_tip = add_tooltip(self.tree, "", delay=450)
         for event in ("<Enter>", "<Motion>", "<FocusIn>"):
@@ -743,16 +744,18 @@ class TocEditor:
             self._controls.append(entry)
         fields = ttk.Frame(edit)
         fields.grid(row=2, column=0, columnspan=4, sticky="ew")
-        for label, variable in (("印刷页", self.printed), ("PDF实际页", self.target)):
-            ttk.Label(fields, text=label).pack(side="left", padx=3)
+        for index, (label, variable) in enumerate((("印刷页", self.printed), ("PDF实际页", self.target))):
+            ttk.Label(fields, text=label).grid(row=0, column=index * 2, padx=3)
             entry = ttk.Entry(fields, textvariable=variable, width=7)
             self._field_widgets[str(variable)] = entry
-            entry.pack(side="left", padx=3)
+            entry.grid(row=0, column=index * 2 + 1, padx=3)
             self._bind_edit_entry(entry)
             self._controls.append(entry)
         confirm = ttk.Checkbutton(fields, text="已核对目标页", variable=self.confirmed,
-                                  style="Review.TCheckbutton", command=lambda: self._apply_auto(report=True))
-        confirm.pack(side="left", padx=8)
+                                  style="Review.TCheckbutton", command=self._finish_field_edit)
+        confirm.grid(row=0, column=4, sticky="w", padx=8)
+        self._target_confirmation = confirm
+        self._confirmation_wrapped = False
         self._controls.append(confirm)
         ttk.Label(edit, textvariable=self.entry_note, wraplength=450,
                   style="Muted.TLabel").grid(row=3, column=0, columnspan=4, sticky="w", padx=3, pady=3)
@@ -785,8 +788,13 @@ class TocEditor:
         preview_controls = ttk.Frame(right, padding=(6, 2), style="Toolbar.TFrame")
         preview_controls.pack(fill="x", pady=(0, 3))
         page_views = ttk.Frame(preview_controls, style="BarInset.TFrame")
-        self._button(page_views, "目录原页", self._selected_source_page, width=7).pack(side="left")
-        self._button(page_views, "目标页", self._context_target, width=5).pack(side="left", padx=(2, 0))
+        self._source_button = self._button(page_views, "目录原页", self._selected_source_page,
+                                           width=7, style="PageView.TButton")
+        self._target_button = self._button(page_views, "目标页", self._context_target,
+                                           width=5, style="PageView.TButton")
+        self._source_button.pack(side="left")
+        self._target_button.pack(side="left", padx=(2, 0))
+        self._active_page_button = None
         page_group = ttk.Frame(preview_controls, style="BarInset.TFrame")
         self._button(page_group, "上一页", lambda: self.step_page(-1), width=5,
                      style="Zoom.TButton").pack(side="left")
@@ -795,7 +803,7 @@ class TocEditor:
         page_entry.pack(side="left", padx=3)
         self._controls.append(page_entry)
         page_entry.bind("<Return>", lambda _event: self.show_page())
-        add_tooltip(page_entry, "输入 PDF 页码，按回车或点右侧「前往」。")
+        add_tooltip(page_entry, "回车跳页。Alt+← 返回刚看过的位置，Alt+→ 前进。")
         self._page_forward = self._button(page_group, "下一页", self._go_or_step_page, width=5,
                                           style="Zoom.TButton")
         self._page_forward.pack(side="left")
@@ -831,6 +839,11 @@ class TocEditor:
         self.preview_fit_menu.add_command(label="整页", command=lambda: self.fit_preview("page"))
         self.preview_fit_menu.add_checkbutton(label="同时对照原目录行", variable=self.source_compare,
                                               command=self._update_source_crop)
+        self.preview_fit_menu.add_separator()
+        for label, step, key in (("返回上个浏览位置", -1, "Alt+←"), ("前往下个浏览位置", 1, "Alt+→")):
+            self.preview_fit_menu.add_command(label=label, command=lambda step=step: self._visit_page(step),
+                                              accelerator=key)
+        self.preview_fit_menu.configure(postcommand=self._update_visit_menu)
         self.region_menu = menu_group(page_tools, "设置选区")
         for tool in ("浏览", "框选目录区域", "设置分栏线"):
             self.region_menu.add_radiobutton(label=tool, variable=self.region_tool, value=tool,
@@ -877,16 +890,16 @@ class TocEditor:
         self._source_transition = DetailTransition(self.canvas)
         self._last_source_rect = None
         self.canvas.grid(row=0, column=0, sticky="nsew")
-        scroll_y = ttk.Scrollbar(canvas_frame, command=self.canvas.yview)
-        scroll_y.grid(row=0, column=1, sticky="ns")
-        scroll_x = ttk.Scrollbar(canvas_frame, orient="horizontal", command=self.canvas.xview)
-        scroll_x.grid(row=1, column=0, sticky="ew")
-        self.canvas.configure(yscrollcommand=scroll_y.set, xscrollcommand=scroll_x.set)
+        self.canvas.configure(yscrollcommand=overflow_scrollbar(canvas_frame, self.canvas.yview),
+                              xscrollcommand=overflow_scrollbar(canvas_frame, self.canvas.xview, horizontal=True))
         for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.canvas.bind(sequence, self._preview_wheel)
         self.canvas.bind("<ButtonPress-1>", self._region_start)
         self.canvas.bind("<B1-Motion>", self._region_motion)
         self.canvas.bind("<ButtonRelease-1>", self._region_end)
+        for widget in (self.tree, self.canvas, page_entry):
+            for key, step in (("Left", -1), ("Right", 1)):
+                widget.bind(f"<Alt-{key}>", lambda event, step=step: self._visit_key(event, step), add="+")
         self.canvas.bind("<Configure>", self._fit_candidate_source, add="+")
         self.empty_preview = ttk.Label(canvas_frame, justify="center", style="ReaderHint.TLabel")
         self.repair_targets_button = self._button(canvas_frame, "补全缺失目标页", self.locate_missing_targets)
@@ -1031,6 +1044,14 @@ class TocEditor:
         width = max(1, self._edit_scroll.winfo_width())
         if int(float(self._edit_scroll.itemcget(self._edit_window, "width"))) != width:
             self._edit_scroll.itemconfigure(self._edit_window, width=width)
+        marker = self._target_confirmation
+        if self._fields_open and marker.master.winfo_width() > 1:
+            row_width = sum(w.winfo_reqwidth() + 6 for w in marker.master.winfo_children() if w is not marker)
+            wrap = marker.master.winfo_width() < row_width + marker.winfo_reqwidth() + 16
+            if wrap != self._confirmation_wrapped:
+                self._confirmation_wrapped = wrap
+                marker.grid_configure(row=int(wrap), column=0 if wrap else 4, columnspan=4 if wrap else 1,
+                                      padx=3 if wrap else 8)
         required = self._edit_inner.winfo_reqheight()
         available = self._left_pane.winfo_height()
         if required <= 1 or available <= 1:
@@ -1378,6 +1399,7 @@ class TocEditor:
             self.empty_directory.place(relx=.5, rely=.35, anchor="center")
 
     def _show_preview_hint(self, text, *, repair=False):
+        self._mark_page_view(None)
         self.empty_preview.configure(text=text)
         self.empty_preview.place(relx=0.5, rely=0.35, anchor="s" if repair else "center")
         if repair:
@@ -1386,10 +1408,13 @@ class TocEditor:
             self.repair_targets_button.place_forget()
 
     def _show_missing_target(self):
+        self._capture_page_position()
+        self._visit_request = None
         self._render_token += 1
         self._displayed_token = self._displayed_page = self._displayed_pdf = self._photo = None
         self.preview_page.set("")
         self.canvas.delete("all")
+        self.canvas.configure(scrollregion=(0, 0, 0, 0))
         self._show_preview_hint("此项尚无有效的目标页", repair=True)
         self.preview_status.set("可批量定位；也可填写本项的 PDF 实际页。")
 
@@ -1762,7 +1787,34 @@ class TocEditor:
     def redo(self):
         return self._history_step(redo=True)
 
+    def _cancel_title_search(self):
+        if self._search_after is not None:
+            self.window.after_cancel(self._search_after)
+            self._search_after = None
+
+    def _queue_title_search(self, *_args):
+        self._cancel_title_search()
+        if self.draft is not None and not self.closed and not self.busy:
+            self._search_after = self.window.after(180, self._apply_title_search)
+
+    def _apply_title_search(self):
+        self._search_after = None
+        if (self.draft is not None and not self.closed and not self.busy
+                and self._applied_filter != (self.search_text.get(), self.filter_mode.get())
+                and self._apply_auto(report=False)):
+            self._refresh(record=False, fallback=self._applied_filter is not None)
+
+    def _sync_filter_scope(self):
+        if self._applied_filter != (self.search_text.get(), self.filter_mode.get()) or self._issue_refresh_after is not None:
+            selected = [int(iid) for iid in self.tree.selection()]
+            self._refresh(selected, record=False, fallback=False)
+
+    def _matching_selection(self):
+        self._sync_filter_scope()
+        return sorted(int(iid) for iid in self.tree.selection() if int(iid) in self._visible_indices)
+
     def _filter_changed(self, _event=None):
+        self._cancel_title_search()
         if not self.busy and self.draft is not None and self._apply_auto(report=True):
             self._refresh(record=False)
         return "break"
@@ -1786,11 +1838,9 @@ class TocEditor:
     def _view_changed(self, _event=None):
         self._filter_changed()
 
-    def _matches(self, entry):
-        query = self.search_text.get().strip().casefold()
+    def _matches(self, entry, query, mode):
         if query and query not in entry.title.casefold():
             return False
-        mode = self.filter_mode.get()
         return (mode == "全部" or mode == "校对疑点" and id(entry) in self._review_reasons
                 or mode == "待确认" and not entry.confirmed
                 or mode == "低可信" and ("低" in entry.confidence or entry.confidence == "待确认")
@@ -1808,6 +1858,8 @@ class TocEditor:
     def next_pending(self):
         if self.busy or self.draft is None or not self._apply_auto(report=True):
             return
+        if self._search_after is not None:
+            self._refresh(record=False)
         current = self._index()
         count = len(self.draft.entries)
         for step in range(1, count + 1):
@@ -1824,13 +1876,13 @@ class TocEditor:
     def confirm_selected(self, _event=None):
         if self.closed or self.busy or self.draft is None:
             return "break"
-        indices = sorted(int(iid) for iid in self.tree.selection())
+        if not self._apply_auto(report=True):
+            return "break"
+        indices = self._matching_selection()
         if not indices:
             return "break"
         try:
             self._same_pdf()
-            if not self._apply_auto(report=True):
-                return "break"
             missing = [index for index in indices if not valid_target(self.draft.entries[index], self.draft.page_count)]
             if missing:
                 self._show_fields(True)
@@ -1846,9 +1898,10 @@ class TocEditor:
                 self.draft.entries[index].confirmed = True
             count = len(self.draft.entries)
             following = ((indices[-1] + step) % count for step in range(1, count + 1))
-            target = next((index for index in following if not self.draft.entries[index].confirmed
-                           and self._matches(self.draft.entries[index])), None)
+            query = self.search_text.get().strip().casefold()
             mode = self.filter_mode.get()
+            target = next((index for index in following if not self.draft.entries[index].confirmed
+                           and self._matches(self.draft.entries[index], query, mode)), None)
             if mode == "校对疑点" or mode in ("待确认", "低可信") and self._applied_filter != (self.search_text.get(), mode):
                 self._refresh(target if target is not None else indices)
             else:
@@ -1974,6 +2027,9 @@ class TocEditor:
         self._cancel_zoom()
         self._zoom_anchor = self._preview_key = None
         self._wheel.remainder = 0
+        self._page_visits.clear()
+        self._visit_index = -1
+        self._visit_document = self._visit_request = None
         self._update_page_forward()
         self._preview_center = None
         self._render_token += 1
@@ -2107,7 +2163,7 @@ class TocEditor:
         self._update_ai_action()
         manual = self._tracks_confirmations()
         self.next_pending_button.configure(state=state, text="下一待核对" if manual else "下一疑点")
-        self._next_review_tip.text = "在筛选范围内找下一项未确认条目。" if manual else "跳到下一处目录疑点。"
+        self._next_review_tip.text = "在筛选范围内找下一项未确认条目。" if manual else "在当前范围内循环查看目录疑点。"
         self.issues_button.configure(state=state)
         if self.output_host is not None:
             output_state = "normal" if self.draft and self.draft.entries and not self.busy else "disabled"
@@ -2290,9 +2346,11 @@ class TocEditor:
                             self.canvas.xview_moveto(x)
                             self.canvas.yview_moveto(y)
                             self._panel_restore = None
+                        self._record_displayed_page(token)
                     continue
                 if action == "render_error":
                     if token == self._render_token:
+                        self._visit_request = None
                         self._preview_key = None
                         self._update_page_forward()
                         self.preview_status.set(f"无法预览：{value}")
@@ -2477,19 +2535,22 @@ class TocEditor:
 
     def _capture_tree_context(self):
         opened = {}
+        hierarchical = "tree" in self.tree.tk.splitlist(self.tree.cget("show"))
         def visit(parent=""):
             for iid in self.tree.get_children(parent):
                 token = self._tree_rows.get(iid)
                 if token:
                     opened[token] = bool(self.tree.item(iid, "open"))
-                visit(iid)
+                if hierarchical:
+                    visit(iid)
         visit()
         return {"open": opened,
                 "selection": [self._tree_rows[iid] for iid in self.tree.selection() if iid in self._tree_rows],
                 "focus": self._tree_rows.get(self.tree.focus()),
                 "y": self.tree.yview()[0], "x": self.tree.xview()[0]}
 
-    def _refresh(self, selected=None, *, record=True):
+    def _refresh(self, selected=None, *, record=True, fallback=True):
+        self._cancel_title_search()
         self._title_tip.at_cell("", None)
         if self._welcome.winfo_manager() and self.draft is not None:
             self._apply_focus_mode(persist=False)
@@ -2523,18 +2584,23 @@ class TocEditor:
                                         require_confirmation=False):
                 if issue.index is not None:
                     self._review_reasons.setdefault(id(self.draft.entries[issue.index]), []).append(issue.message)
-        matches = {index for index, entry in enumerate(self.draft.entries) if self._matches(entry)}
-        parents, stack = {}, []
-        for index, entry in enumerate(self.draft.entries):
-            while stack and self.draft.entries[stack[-1]].level >= entry.level:
-                stack.pop()
-            parents[index] = stack[-1] if stack else None
-            stack.append(index)
-        visible = set(matches)
+        query, mode = self._applied_filter
+        query = query.strip().casefold()
+        matches = {index for index, entry in enumerate(self.draft.entries) if self._matches(entry, query, mode)}
+        parents = {}
+        visible = matches
         if tree_view:
+            stack = []
+            for index, entry in enumerate(self.draft.entries):
+                while stack and self.draft.entries[stack[-1]].level >= entry.level:
+                    stack.pop()
+                parents[index] = stack[-1] if stack else None
+                stack.append(index)
+        if tree_view and filtering:
+            visible = set(matches)
             for index in matches:
                 parent = parents[index]
-                while parent is not None:
+                while parent is not None and parent not in visible:
                     visible.add(parent)
                     parent = parents[parent]
         self._visible_indices = matches
@@ -2556,7 +2622,7 @@ class TocEditor:
             else:
                 indices = selected if isinstance(selected, (list, tuple)) else [selected]
             indices = sorted({index for index in indices if index in matches})
-            if not indices and (selected is not None or prior["selection"] or not prior["open"]):
+            if fallback and not indices and (selected is not None or prior["selection"] or not prior["open"]):
                 indices = [min(matches)]
             self.tree.selection_set(*(str(index) for index in indices))
             if indices:
@@ -2578,6 +2644,7 @@ class TocEditor:
             self._remember()
 
     def _clear_fields(self):
+        self._mark_page_view(self._displayed_page)
         if self.repair_targets_button.winfo_manager():
             self._show_preview_hint("选择目录项查看目标页\n滚轮浏览 · Ctrl+滚轮缩放")
         self._loading_fields = True
@@ -2738,6 +2805,10 @@ class TocEditor:
         self._cancel_edit_timer()
         if changed or confirmation_changed:
             self._remember()
+        if (changed or confirmation_changed) and self._filter_active:
+            query = self.search_text.get().strip().casefold()
+            if (index in self._visible_indices) != self._matches(entry, query, self.filter_mode.get()):
+                self._applied_filter = None
         if changed and self.filter_mode.get() == "校对疑点" and self._issue_refresh_after is None:
             self._issue_refresh_after = self.window.after_idle(self._refresh_issue_lane)
         return index
@@ -2837,12 +2908,18 @@ class TocEditor:
     def next_issue(self):
         if self.closed or self.busy or self.draft is None or not self._apply_auto(report=True):
             return
-        from review_tools import diagnose_draft
-        issues = diagnose_draft(self.draft, numbering_style=SECTION_STYLES[self.section_style.get()],
-                                require_confirmation=self.recognition_profile.require_confirmation)
-        indices = sorted({issue.index for issue in issues if issue.index is not None})
+        if self._search_after is not None or self._issue_refresh_after is not None:
+            self._refresh(record=False)
+        if self.filter_mode.get() == "校对疑点" and not self.recognition_profile.require_confirmation:
+            indices = sorted(self._visible_indices)
+        else:
+            from review_tools import diagnose_draft
+            issues = diagnose_draft(self.draft, numbering_style=SECTION_STYLES[self.section_style.get()],
+                                    require_confirmation=self.recognition_profile.require_confirmation)
+            indices = sorted({issue.index for issue in issues if issue.index in self._visible_indices})
         if not indices:
-            self.status.set("当前诊断规则没有发现问题；仍请按原目录核对完整性。")
+            self.status.set("当前筛选范围没有条目级疑点。清除筛选可查看全书。" if self._filter_active
+                            else "当前目录没有发现条目级疑点。")
             return
         current = self._index()
         target = next((index for index in indices if current is None or index > current), indices[0])
@@ -2896,7 +2973,7 @@ class TocEditor:
     def batch_titles(self):
         if self.closed or self.busy or self.draft is None or not self._apply_auto(report=True):
             return
-        indices = sorted(int(iid) for iid in self.tree.selection())
+        indices = self._matching_selection()
         if not indices:
             self.status.set("请先选择需要批量修改的目录项。")
             return
@@ -3500,12 +3577,20 @@ class TocEditor:
         if self._editing_index is None:
             self._error("请先选择一项目录。")
             return
-        if self._apply_auto(report=True) and self.filter_mode.get() == "校对疑点":
-            self._refresh(self._index(), record=False)
+        self._finish_field_edit()
+
+    def _finish_field_edit(self, _event=None):
+        if self.draft is not None and not self.closed and not self.busy and self._apply_auto(report=True):
+            self._sync_filter_scope()
+        return "break"
 
     def _bind_edit_entry(self, entry):
-        entry.bind("<Return>", lambda _event: self._apply_auto(report=True))
-        entry.bind("<FocusOut>", lambda _event: self._apply_auto())
+        entry.bind("<Return>", self._finish_field_edit)
+        entry.bind("<FocusOut>", self._leave_edit_field)
+
+    def _leave_edit_field(self, _event):
+        if self.draft is not None and not self.closed and not self.busy and self._apply_auto() and self._applied_filter is None:
+            self._queue_title_search()
 
     def _cancel_edit_timer(self):
         if self._edit_after is not None:
@@ -3628,7 +3713,7 @@ class TocEditor:
         try:
             if not self._apply_auto(report=False):
                 return False
-            indices = sorted(int(iid) for iid in self.tree.selection())
+            indices = self._matching_selection()
             if not indices:
                 return False
             levels = [entry.level for entry in self.draft.entries]
@@ -3715,6 +3800,7 @@ class TocEditor:
     def _finish_inline(self):
         if self._apply_auto(report=False):
             self._close_inline()
+            self._sync_filter_scope()
         return "break"
 
     def _close_inline(self):
@@ -3767,6 +3853,7 @@ class TocEditor:
         if self.closed or self.busy or self.draft is None or not self._apply_auto(report=False):
             return "break"
         self._close_inline()
+        self._sync_filter_scope()
         indices = [str(index) for index in sorted(self._visible_indices) if self.tree.exists(str(index))]
         if indices:
             focus = self.tree.focus()
@@ -3804,14 +3891,14 @@ class TocEditor:
         if self.closed or self.busy or self.draft is None:
             return "break"
         try:
-            indices = sorted(int(iid) for iid in self.tree.selection())
+            if not self._apply_auto(report=False):
+                return "break"
+            indices = self._matching_selection()
             if not indices:
                 return "break"
             if (len(indices) > 1 and self.confirm_multi_delete.get() and not messagebox.askyesno(
                     "删除所选目录项", f"确定删除所选的 {len(indices)} 个目录项吗？\n只删除所选项；可通过“撤销”恢复。",
                     parent=self.window, default=messagebox.NO)):
-                return "break"
-            if not self._apply_auto(report=False):
                 return "break"
             removed = set(indices)
             remaining = [entry for index, entry in enumerate(self.draft.entries) if index not in removed]
@@ -4298,17 +4385,96 @@ class TocEditor:
     def reset_preview_zoom(self):
         self.zoom_preview(1 / self._preview_scale)
 
-    def show_page(self, *, keep_view=False, reuse=False):
+    def _capture_page_position(self):
+        if (self._visit_index >= 0 and self._displayed_page is not None and self._preview_key
+                and self._displayed_page == self._page_visits[self._visit_index][0]):
+            self._page_visits[self._visit_index] = (self._displayed_page, self._preview_key[2],
+                                                     self.canvas.xview()[0], self.canvas.yview()[0])
+
+    def _record_displayed_page(self, token):
+        if self._displayed_token != token:
+            return
+        self._mark_page_view(self._displayed_page)
+        if self._visit_request is not None and self._visit_request[0] == token:
+            self._visit_index = self._visit_request[1]
+            self._visit_request = None
+            _, _, x, y = self._page_visits[self._visit_index]
+            self.canvas.xview_moveto(x)
+            self.canvas.yview_moveto(y)
+        elif self._visit_index < 0 or self._page_visits[self._visit_index][0] != self._displayed_page:
+            del self._page_visits[self._visit_index + 1:]
+            self._page_visits.append((self._displayed_page, self._preview_key[2],
+                                      self.canvas.xview()[0], self.canvas.yview()[0]))
+            if len(self._page_visits) > 48:
+                del self._page_visits[0]
+            self._visit_index = len(self._page_visits) - 1
+
+    def _mark_page_view(self, page):
+        active = None
+        if page is not None and self.draft is not None:
+            index = self._index()
+            entry = self.draft.entries[index] if index is not None and index < len(self.draft.entries) else None
+            source = (entry is not None and page == entry.source_page) or page in self.draft.toc_pages
+            target = entry is not None and page == entry.pdf_page
+            if source and (not target or self._preview_kind in ("source", "toc")):
+                active = self._source_button
+            elif target:
+                active = self._target_button
+        if active is not self._active_page_button:
+            if self._active_page_button is not None:
+                self._active_page_button.state(["!selected"])
+            if active is not None:
+                active.state(["selected"])
+            self._active_page_button = active
+
+    def _adjacent_visit(self, step):
+        if self._visit_request is not None and self._visit_request[0] == self._render_token:
+            return self._visit_request[1] + step
+        if step < 0 and self._displayed_page is None and self._visit_index >= 0 and (
+                not self._preview_key or str(self._page_visits[self._visit_index][0]) != self.preview_page.get()):
+            return self._visit_index
+        return self._visit_index + step
+
+    def _update_visit_menu(self):
+        for label, step in (("返回上个浏览位置", -1), ("前往下个浏览位置", 1)):
+            available = not self.busy and 0 <= self._adjacent_visit(step) < len(self._page_visits)
+            self.preview_fit_menu.entryconfigure(label, state="normal" if available else "disabled")
+
+    def _visit_key(self, event, step):
+        key = "Alt+Left" if step < 0 else "Alt+Right"
+        for action, assigned in self.shortcut_profile.overrides.items():
+            if assigned == key and (event.widget is self.tree or COMMANDS[action]["scope"] == "目录工作台"):
+                return
+        self._visit_page(step)
+        return "break"
+
+    def _visit_page(self, step):
+        index = self._adjacent_visit(step)
+        if 0 <= index < len(self._page_visits):
+            self.show_page(visit=index)
+
+    def show_page(self, *, keep_view=False, reuse=False, visit=None):
         if self.busy or self.closed:
             return
         try:
             pdf = self._pdf_path()
-            page = optional_page(self.preview_page.get(), "查看页码")
+            document = pdf_identity(pdf)
+            if document != self._visit_document:
+                self._page_visits.clear()
+                self._visit_document = document
+                self._visit_request, self._visit_index = None, -1
+            self._capture_page_position()
+            if visit is None:
+                page = optional_page(self.preview_page.get(), "查看页码")
+            else:
+                if not 0 <= visit < len(self._page_visits):
+                    return
+                page, self._preview_scale, _, _ = self._page_visits[visit]
+                self.preview_zoom.set(f"{self._preview_scale:.0%}")
             if page is None:
                 raise ValueError("请填写要查看的 PDF 页码。")
             if self.draft and page > self.draft.page_count:
                 raise ValueError(f"PDF 共 {self.draft.page_count} 页。")
-            document = pdf_identity(pdf)
         except (ValueError, OSError) as error:
             self.preview_status.set(str(error))
             return
@@ -4324,6 +4490,7 @@ class TocEditor:
         if reuse and key == self._preview_key and self._render_context and self._render_context[0] == self._render_token:
             if self._displayed_token == self._render_token:
                 self.preview_status.set(caption)
+                self._mark_page_view(page)
                 self._draw_overlays()
             return
         same_page = self._preview_key is not None and self._preview_key[:2] == key[:2]
@@ -4334,8 +4501,11 @@ class TocEditor:
             self._preview_center = self._zoom_anchor = None
         self._render_token += 1
         token = self._render_token
+        self._visit_request = (token, visit) if visit is not None else None
         self._render_context = (token, pdf, page, caption)
         self._displayed_page = self._displayed_pdf = self._displayed_token = None
+        if not same_page:
+            self._mark_page_view(None)
         if self._render_future is not None:
             self._render_future.cancel()
         self.preview_status.set(f"正在载入 · {caption}")
@@ -4379,7 +4549,9 @@ class TocEditor:
                 self._render_future = self.executor.submit(work)
                 if self._poll_after is not None:
                     self.window.after_cancel(self._poll_after)
-                    self._poll_after = self.window.after(16, self._poll)
+                    # A cached page often finishes before the next frame. Check once
+                    # promptly, then let the regular pending/idle cadence take over.
+                    self._poll_after = self.window.after(4, self._poll)
             except RuntimeError as error:
                 self.preview_status.set(str(error))
         if reuse:
@@ -4604,6 +4776,7 @@ class TocEditor:
         messagebox.showerror("目录未完成", str(error), parent=self.window)
 
     def close(self):
+        self._cancel_title_search()
         self._cancel_issue_refresh()
         if self.closed:
             return
