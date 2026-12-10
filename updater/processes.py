@@ -10,7 +10,7 @@ import subprocess
 import time
 
 from . import UpdateError
-from .manifest import assert_safe_path
+from .manifest import assert_safe_path, native_path
 
 
 def process_alive(pid):
@@ -64,7 +64,7 @@ def process_image(pid):
 
 def matching_processes(executable):
     """Include both PyInstaller bootstrap and application processes."""
-    wanted = os.path.normcase(os.path.abspath(executable))
+    wanted = os.path.normcase(native_path(executable))
     if os.name != "nt":
         matches = []
         proc = Path("/proc")
@@ -109,7 +109,7 @@ def matching_processes(executable):
                     buffer = ctypes.create_unicode_buffer(32768)
                     length = wintypes.DWORD(len(buffer))
                     if kernel.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(length)):
-                        if os.path.normcase(os.path.abspath(buffer.value)) == wanted:
+                        if os.path.normcase(native_path(buffer.value)) == wanted:
                             matches.append(entry.th32ProcessID)
                 finally:
                     kernel.CloseHandle(handle)

@@ -16,7 +16,7 @@ import zipfile
 
 from . import UpdateError
 from . import journal, processes
-from .manifest import (assert_safe_path, load_json, relative_path, sha256_file, target_path,
+from .manifest import (assert_safe_path, load_json, native_path, relative_path, sha256_file, target_path,
                        validate_package_manifest, validate_release_manifest, verify_records)
 
 INSTALLED = ".pdf_bookmarks/installed-manifest.json"
@@ -207,8 +207,9 @@ def prepare_transaction(package_path, release_manifest, build_info, current_exe=
     executable = assert_safe_path(current_exe or sys.executable)
     if not executable.is_file():
         raise UpdateError("找不到当前实际运行程序。")
-    base = assert_safe_path(transaction_root or update_root())
-    if base.is_relative_to(executable.parent):
+    requested_base = Path(transaction_root or update_root()).absolute()
+    base = assert_safe_path(native_path(requested_base))
+    if base.is_relative_to(native_path(executable.parent)):
         raise UpdateError("临时 updater 必须位于程序目录之外。")
     _writable_directory(base)
     _space_check(base, package_path.stat().st_size * 2)
@@ -269,7 +270,7 @@ def prepare_transaction(package_path, release_manifest, build_info, current_exe=
                                        "started": False, "completed": False})
         journal.save(directory, data, "verified")
         _preflight(directory, data)
-        return Transaction(directory, data)
+        return Transaction(requested_base / directory.name, data)
     except BaseException as exc:
         data["error"] = str(exc)
         journal.save(directory, data, "failed")
@@ -284,14 +285,14 @@ def prepare_transaction(package_path, release_manifest, build_info, current_exe=
 
 
 def _load_transaction(directory):
-    directory = assert_safe_path(directory)
+    directory = assert_safe_path(native_path(directory))
     data = load_json(directory / "journal.json")
     if (data.get("schema") != 1 or data.get("transaction") != directory.name
             or data.get("variant") not in ("single", "portable") or not isinstance(data.get("operations"), list)):
         raise UpdateError("更新事务记录无效。")
     root = assert_safe_path(data["target_root"])
     executable = assert_safe_path(data["target_exe"])
-    if executable.parent != root or directory.is_relative_to(root):
+    if executable.parent != root or directory.is_relative_to(native_path(root)):
         raise UpdateError("更新事务的目标路径无效。")
     names = set()
     for operation in data["operations"]:
@@ -312,7 +313,7 @@ def _load_transaction(directory):
     if snapshot:
         if os.path.normcase(snapshot.get("path", "")) != os.path.normcase(data["config_path"]):
             raise UpdateError("配置快照路径与事务不一致。")
-        if snapshot.get("backup") and not assert_safe_path(snapshot["backup"]).is_relative_to(directory / "backup/config"):
+        if snapshot.get("backup") and not assert_safe_path(native_path(snapshot["backup"])).is_relative_to(directory / "backup/config"):
             raise UpdateError("配置快照不在事务备份目录内。")
     return directory, data
 

@@ -375,7 +375,7 @@ class UpdateSafetyReviewTests(unittest.TestCase):
             remove_directory = Path.rmdir
 
             def deny_final_remove(path):
-                if path == directory:
+                if path.samefile(directory):
                     raise OSError("final directory removal temporarily blocked")
                 return remove_directory(path)
 

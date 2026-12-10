@@ -941,6 +941,8 @@ class WorkspaceTabTests(unittest.TestCase):
         self.assertEqual(shelf.selected()[0]["pdf"], str(self.pdf))
 
     def test_long_shelf_title_is_fitted_without_changing_search_or_filename(self):
+        self.root.maxsize(2000, 1400)
+        self.root.geometry("1500x800")
         self.root.deiconify()
         shelf = self.main.book_workspace
         shelf.show()

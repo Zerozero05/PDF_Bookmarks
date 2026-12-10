@@ -53,6 +53,17 @@ def relative_path(value):
     return value
 
 
+def native_path(path):
+    """Use absolute Win32 file paths for deep update staging on legacy Windows settings."""
+    absolute = os.path.abspath(path)
+    if os.name == "nt" and not absolute.startswith(("\\\\?\\", "\\\\.\\")):
+        if absolute.startswith("\\\\"):
+            absolute = "\\\\?\\UNC\\" + absolute[2:]
+        else:
+            absolute = "\\\\?\\" + absolute
+    return Path(absolute)
+
+
 def assert_safe_path(path):
     """Reject links and Windows reparse points anywhere in an existing path."""
     path = Path(os.path.abspath(path))

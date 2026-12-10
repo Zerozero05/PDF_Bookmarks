@@ -18,7 +18,7 @@ import zipfile
 from build_info import APP_ID, BuildInfo
 from updater import UpdateError, journal, transaction
 from updater.cleanup import cleanup_stale_update_transactions, cleanup_transaction
-from updater.manifest import load_json, sha256_file
+from updater.manifest import load_json, native_path, sha256_file
 from updater.healthcheck import ack_health, validate_health_start
 from updater.launcher import resume_pending_update
 
@@ -109,6 +109,23 @@ class TransactionTests(unittest.TestCase):
         return {"schema": 1, "app_id": APP_ID, "version": version, "variant": "portable", "entrypoint": entrypoint,
                 "managed_files": [{"path": path, "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
                                   for path, payload in files.items()]}
+
+    def test_settings_backup_and_restore_in_deep_transaction_directory(self):
+        while len(str(self.base)) < 195:
+            self.base /= "中文 staging folder"
+        tx = self.prepare()
+        self.addCleanup(shutil.rmtree, native_path(self.base))
+        directory, data = transaction._load_transaction(tx.directory)
+        with patch.object(transaction.processes, "matching_processes", return_value=[]), \
+                patch.object(transaction.processes, "wait_for_release"):
+            transaction._backup(directory, data)
+            snapshot = data["config_snapshot"]
+            self.assertGreater(len(snapshot["backup"]), 260)
+            self.assertEqual(Path(snapshot["backup"]).read_bytes(), self.original_config)
+            self.config.write_bytes(b"changed")
+            self.assertEqual(transaction.rollback_transaction(tx.directory), "rolled_back")
+        self.assertEqual(self.config.read_bytes(), self.original_config)
+        self.clean(tx)
 
     def test_single_renamed_moved_chinese_space_path_success(self):
         tx = self.prepare()
@@ -633,7 +650,7 @@ class TransactionTests(unittest.TestCase):
         original_rmdir = Path.rmdir
 
         def fail_final_rmdir(path):
-            if path == tx.directory:
+            if native_path(path) == native_path(tx.directory):
                 raise PermissionError("temporary directory reader")
             return original_rmdir(path)
 

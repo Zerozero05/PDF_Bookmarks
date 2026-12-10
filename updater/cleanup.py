@@ -9,7 +9,7 @@ import threading
 
 from . import UpdateError
 from . import journal, processes
-from .manifest import assert_safe_path, load_json
+from .manifest import assert_safe_path, load_json, native_path
 from .processes import process_alive
 
 _TRANSACTION = re.compile(r"^tx-[0-9a-f]{32}$")
@@ -54,7 +54,8 @@ def _cleanup_data(directory, app_id):
     target = assert_safe_path(data["target_root"])
     if assert_safe_path(data["target_exe"]).parent != target:
         raise UpdateError("清理归属记录的主程序不在目标目录。")
-    if directory.is_relative_to(target) or target.is_relative_to(directory):
+    native_target = native_path(target)
+    if directory.is_relative_to(native_target) or native_target.is_relative_to(directory):
         raise UpdateError("临时事务与实际程序目录相互包含。")
     return data
 
@@ -67,7 +68,7 @@ def cleanup_transaction(directory, app_id, *, allow_current_helper=False):
 
 
 def _cleanup_transaction(directory, app_id, *, allow_current_helper=False):
-    directory = assert_safe_path(directory)
+    directory = assert_safe_path(native_path(directory))
     receipt = _receipt_path(directory)
     if not directory.exists() and not receipt.exists():
         return True
