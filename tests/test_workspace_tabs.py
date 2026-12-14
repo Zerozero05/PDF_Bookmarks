@@ -297,6 +297,7 @@ class WorkspaceTabTests(unittest.TestCase):
         self.assertEqual(editor.body.winfo_rooty(), start)
 
     def test_source_centering_keeps_coordinates_relative_to_the_paper(self):
+        self.root.maxsize(2000, 1400)
         self.root.geometry("1100x860")
         self.root.deiconify()
         editor = self.editor()
