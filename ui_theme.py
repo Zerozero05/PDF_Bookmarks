@@ -16,43 +16,49 @@ import zlib
 
 PALETTES = {
     "light": {
-        "background": "#edf0f4", "surface": "#fffefa", "foreground": "#222e3e",
-        "muted": "#3b4544", "border": "#d0d4cf", "edge": "#757f79", "input_background": "#fffffc",
-        "heading": "#e6eaf1", "hover": "#e3eaf3", "disabled": "#56616e", "accent": "#425f85",
-        "action": "#304969", "action_foreground": "#ffffff", "accent_active": "#273b55",
-        "checkmark": "#f8fbff", "selected_background": "#d9e7f6", "selected_foreground": "#213248",
-        "pending": "#69430e", "context": "#43504d", "error": "#76384e", "success": "#31503b",
-        "masthead": "#f7f7f4", "masthead_text": "#223335", "masthead_hint": "#3b4544",
-        "document_bar": "#e0e8f4", "document_text": "#25344c",
-        "paper_surround": "#d9dee3", "chapter": "#f7f6f1",
-        "write_end": "#abbfe4", "write_ink": "#2e4971",
-        "review_bar": "#f3e6d9", "review_end": "#e2bfae", "review_ink": "#6b3e2f",
+        "background": "#f1f4f8", "surface": "#ffffff", "foreground": "#203047",
+        "muted": "#35475c", "border": "#d4deea", "edge": "#6b7a8e", "input_background": "#fcfdff",
+        "heading": "#e3ebf6", "hover": "#e0ebfb", "disabled": "#556577", "accent": "#355dac",
+        "action": "#2d5092", "action_foreground": "#ffffff", "accent_active": "#233f76",
+        "checkmark": "#f8fbff", "selected_background": "#d6e7ff", "selected_foreground": "#163562",
+        "pending": "#764211", "context": "#3a4c60", "error": "#833651", "success": "#175746",
+        "masthead": "#fafbfd", "masthead_text": "#1c314e", "masthead_hint": "#394b60",
+        "document_bar": "#e0ebfb", "document_text": "#233856",
+        "paper_surround": "#dbe3ec", "chapter": "#f0f5fb",
+        "write_end": "#abc9ee", "write_ink": "#224674",
+        "review_bar": "#e5eff3", "review_end": "#bbe3dc", "review_ink": "#173b4a",
+        "source_tint": "#e9e6fc", "source_ink": "#403466", "target_tint": "#d2eee7", "target_ink": "#104c43",
+        "ribbon": "#ad711f",
     },
     "dark": {
-        "background": "#20252d", "surface": "#2b3139", "foreground": "#eff1f6",
-        "muted": "#c2c9cd", "border": "#465255", "edge": "#849294", "input_background": "#272d31",
-        "heading": "#343e4b", "hover": "#384351", "disabled": "#afb6be", "accent": "#abbee7",
-        "action": "#b7c7ec", "action_foreground": "#20283c", "accent_active": "#cbd8f4",
-        "checkmark": "#20283c", "selected_background": "#384963", "selected_foreground": "#f0f3fa",
-        "pending": "#ebcb94", "context": "#cbd2cf", "error": "#eeadbf", "success": "#b6d7b5",
-        "masthead": "#282f32", "masthead_text": "#edf1ee", "masthead_hint": "#c5cccd",
-        "document_bar": "#303c50", "document_text": "#f2f1f1",
-        "paper_surround": "#242a33", "chapter": "#2b3139",
-        "write_end": "#4c6187", "write_ink": "#bbcff2",
-        "review_bar": "#403437", "review_end": "#694c4e", "review_ink": "#f2c6b5",
+        "background": "#191f29", "surface": "#242d3a", "foreground": "#eff4fb",
+        "muted": "#c6d2e1", "border": "#44536a", "edge": "#889ab1", "input_background": "#1d2633",
+        "heading": "#354358", "hover": "#354a62", "disabled": "#b1bdd1", "accent": "#a9caff",
+        "action": "#a9cbff", "action_foreground": "#152641", "accent_active": "#c8dfff",
+        "checkmark": "#152641", "selected_background": "#344f72", "selected_foreground": "#f5f9ff",
+        "pending": "#ffd294", "context": "#c9d6e5", "error": "#ffb5be", "success": "#a8e6cb",
+        "masthead": "#202936", "masthead_text": "#ebf3ff", "masthead_hint": "#c6d2e1",
+        "document_bar": "#293a53", "document_text": "#f2f6ff",
+        "paper_surround": "#141a22", "chapter": "#2c394a",
+        "write_end": "#4c6587", "write_ink": "#c4dbff",
+        "review_bar": "#253944", "review_end": "#244847", "review_ink": "#d7f4f3",
+        "source_tint": "#3b3856", "source_ink": "#ede5ff", "target_tint": "#204c46", "target_ink": "#c6f7e9",
+        "ribbon": "#f4bc73",
     },
     "eye_care": {
-        "background": "#cbd0c1", "surface": "#e1e3d6", "foreground": "#283328",
-        "muted": "#29372f", "border": "#acb5a7", "edge": "#657166", "input_background": "#ebede4",
-        "heading": "#d3d8cf", "hover": "#d6decf", "disabled": "#47554c", "accent": "#426961",
-        "action": "#345955", "action_foreground": "#ffffff", "accent_active": "#294a47",
-        "checkmark": "#f8fff7", "selected_background": "#bed3cb", "selected_foreground": "#1f3532",
-        "pending": "#573b13", "context": "#384337", "error": "#59243b", "success": "#1f3d26",
-        "masthead": "#dce0d1", "masthead_text": "#253331", "masthead_hint": "#303d36",
-        "document_bar": "#d2ded4", "document_text": "#26392f",
-        "paper_surround": "#bfc6bc", "chapter": "#dce1d2",
-        "write_end": "#a9c5b6", "write_ink": "#28493e",
-        "review_bar": "#e2d7bf", "review_end": "#cbb08b", "review_ink": "#543d26",
+        "background": "#d3ddce", "surface": "#e3e7d9", "foreground": "#25362e",
+        "muted": "#314134", "border": "#b6c7b5", "edge": "#637468", "input_background": "#e9eddf",
+        "heading": "#c7d7c7", "hover": "#cce1d2", "disabled": "#485848", "accent": "#2e695a",
+        "action": "#225848", "action_foreground": "#ffffff", "accent_active": "#174736",
+        "checkmark": "#f8fff7", "selected_background": "#afd6c6", "selected_foreground": "#14342c",
+        "pending": "#5b380c", "context": "#354638", "error": "#67283a", "success": "#12472c",
+        "masthead": "#dce5d7", "masthead_text": "#253a32", "masthead_hint": "#314134",
+        "document_bar": "#d6e5d6", "document_text": "#253d33",
+        "paper_surround": "#cbd7c7", "chapter": "#d6dfce",
+        "write_end": "#accdbb", "write_ink": "#214c41",
+        "review_bar": "#d5e1ce", "review_end": "#e9d6b3", "review_ink": "#1d4036",
+        "source_tint": "#ead9b7", "source_ink": "#493516", "target_tint": "#bde0ca", "target_ink": "#133e32",
+        "ribbon": "#a26b20",
     },
 }
 
@@ -238,6 +244,7 @@ def _settings(palette, rowheight, scale=100):
         settings[role + ".Navigation.TButton"] = {
             "configure": {"padding": (10, 3), "foreground": p["masthead_text"]},
             "map": {"foreground": [("selected", p[ink])]}}
+    settings["Pending.Secondary.TButton"] = {"map": {"foreground": [("disabled", p["disabled"]), ("!disabled", p["pending"])]}}
     settings["Invalid.TEntry"] = {
         "configure": {"bordercolor": p["error"], "lightcolor": p["error"], "darkcolor": p["error"]},
         "map": {option: [("disabled", p["border"]), ("!disabled", p["error"])]
@@ -262,6 +269,7 @@ def _settings(palette, rowheight, scale=100):
                 "bordercolor": control_border},
     }
     settings["Document.TButton"] = dict(settings["Document.TMenubutton"])
+    settings["BookmarkSpine.TFrame"] = {"configure": {"background": p["ribbon"]}}
     for role, tint, ink in (("Write", "document_bar", "write_ink"), ("Review", "review_bar", "review_ink")):
         settings[role + ".DocumentBar.TFrame"] = {"configure": {"background": p[tint]}}
         settings[role + ".DocumentTitle.TLabel"] = {"configure": {"background": p[tint], "foreground": p[ink]}}
@@ -404,7 +412,11 @@ def _intro_art(owner, palette, role):
         rect(143, 19, 35, 43, base)
         rect(125, 9, 46, 49, ink)
         rect(127, 11, 42, 45, p["surface"])
-        rect(133, 17, 27, 3, ink)
+        rect(133, 17, 22, 3, ink)
+        rect(159, 10, 6, 12, p["ribbon"])
+        for i in range(2):
+            rect(159+i, 22, 1, 2-i, p["ribbon"])
+            rect(164-i, 22, 1, 2-i, p["ribbon"])
         rect(134, 27, 1, 21, end)
         for y, length in ((27, 18), (37, 12), (47, 16)):
             rect(134, y, 6, 1, ink)
@@ -495,6 +507,8 @@ def _control_elements(owner, theme_name, palette, settings):
     add_face("PdfDocument.face", "masthead", "masthead", "hover", "chapter", "accent")
     add_face("PdfCommand.face", "masthead", "masthead", "hover", "selected_background", "accent",
              on="masthead")
+    add_face("PdfReview.face", "review_bar", "review_bar", "hover", "selected_background", "accent",
+             on="review_bar")
     add_face("PdfInput.field", "input_background", "edge", "input_background", "input_background", "accent")
     add_face("PdfSheetInput.field", "input_background", "edge", "input_background", "input_background", "accent",
              on="surface")
@@ -526,9 +540,11 @@ def _control_elements(owner, theme_name, palette, settings):
     images["disclosure_closed"] = right
     elements["PdfDisclosure.arrow"] = {"element create": (
         "image", right, ("selected", arrow), {"sticky": ""})}
-    settings["Disclosure.TButton"] = {"layout": [("PdfQuiet.face", {"sticky": "nsew", "children": [
-        ("Button.padding", {"sticky": "nsew", "children": [
-            ("PdfDisclosure.arrow", {"side": "left"}), ("Button.label", {"side": "left"})]})]})]}
+    for prefix, element in (("", "PdfQuiet.face"), ("Bar.", "PdfCommand.face"),
+                            ("Review.", "PdfReview.face"), ("Paper.", "PdfZoom.face")):
+        settings[prefix + "Disclosure.TButton"] = {"layout": [(element, {"sticky": "nsew", "children": [
+            ("Button.padding", {"sticky": "nsew", "children": [
+                ("PdfDisclosure.arrow", {"side": "left"}), ("Button.label", {"side": "left"})]})]})]}
     def pin_icon(color, filled):
         icon = tk.PhotoImage(master=owner, width=15, height=17)
         for x, y, w, h in ((4, 2, 7, 2), (5, 4, 1, 4), (9, 4, 1, 4),
@@ -551,6 +567,8 @@ def _control_elements(owner, theme_name, palette, settings):
         ("Button.padding", {"children": [("PdfCaption.pin", {"side": "left"}),
                                           ("Button.label", {"side": "left"})]})]})]
     for name, element in (("TButton", "PdfButton.face"), ("Zoom.TButton", "PdfZoom.face"),
+                          ("Bar.TButton", "PdfCommand.face"),
+                          ("Bar.Secondary.TMenubutton", "PdfCommand.face"),
                           ("Command.TMenubutton", "PdfCommand.face"),
                           ("Sheet.TButton", "PdfZoom.face"),
                           ("Secondary.TButton", "PdfQuiet.face"),
@@ -603,9 +621,24 @@ def _control_elements(owner, theme_name, palette, settings):
     elements["PdfWorkspace.line"] = {"element create": (
         "image", strip("segment_idle", None, 2, 28), ("selected", strip("segment_mark", p["accent"], 2, 28)),
         {"sticky": ""})}
-    settings["PageView.TButton"] = {"layout": [("PdfZoom.face", {"sticky": "nsew", "children": [
-        ("PdfWorkspace.line", {"side": "bottom", "sticky": ""}),
-        ("Button.padding", {"sticky": "nsew", "children": [("Button.label", {"sticky": ""})]})]})]}
+    for role in ("Source", "Target"):
+        tint, ink = role.lower() + "_tint", role.lower() + "_ink"
+        element = "Pdf" + role + "Page.face"
+        elements[element] = {"element create": (
+            "image", face("surface", "surface", radius=7, on="surface"),
+            ("disabled", face("surface", "surface", radius=7, on="surface")),
+            ("focus", "selected", face(tint, "accent", 2, 7, "surface")),
+            ("pressed", face(tint, ink, radius=7, on="surface")),
+            ("selected", face(tint, tint, radius=7, on="surface")),
+            ("focus", face("surface", "accent", 2, 7, "surface")),
+            ("active", face("hover", "edge", radius=7, on="surface")),
+            {"border": 8, "padding": 2, "width": 17, "height": 17, "sticky": "nsew"})}
+        settings[role + ".Diff.TLabel"] = {"configure": {"foreground": p[ink], "background": p[tint]}}
+        settings[role + ".PageView.TButton"] = {
+            "map": {"foreground": [("disabled", p["disabled"]), ("selected", p[ink])]},
+            "layout": [(element, {"sticky": "nsew", "children": [
+                ("PdfWorkspace.line", {"side": "bottom", "sticky": ""}),
+                ("Button.padding", {"sticky": "nsew", "children": [("Button.label", {"sticky": ""})]})]})]}
     elements["PdfSettings.rail"] = {"element create": (
         "image", strip("section_idle", None, 14, 3), ("selected", strip("section_mark", p["accent"], 14, 3)),
         {"sticky": ""})}
@@ -986,12 +1019,26 @@ class ReviewProgressbar(ttk.Progressbar):
 def intake_card(parent, role, title, width):
     edge = ttk.Frame(parent, padding=(15, 13, 15, 16), style="Sheet.TFrame")
     edge.place(relx=.5, rely=.42, anchor="center", relwidth=width)
+    capped = False
+
+    def fit_card(event):
+        nonlocal capped
+        # Let Tk scale the card during a drag. Only switch sizing at the width limit.
+        wide = event.width * width > 900
+        if wide != capped:
+            edge.place_configure(width=900 if wide else "", relwidth="" if wide else width)
+            capped = wide
+
+    fit_binding = parent.bind("<Configure>", fit_card, add="+")
+    edge.bind("<Destroy>", lambda _e: parent.unbind("<Configure>", fit_binding))
     band = ttk.Frame(edge, style=role + ".DocumentBar.TFrame")
     band.pack(fill="x")
-    art = ttk.Frame(band, width=216, height=74, style=role + ".Art.TFrame", takefocus=False)
-    art.pack(side="right")
+    band.columnconfigure(1, weight=1)
+    band.rowconfigure(0, minsize=74)
     heading = ttk.Label(band, text=title, style=role + ".DocumentTitle.TLabel")
-    heading.pack(side="left", padx=18, pady=10)
+    heading.grid(row=0, column=0, sticky="w", padx=18, pady=10)
+    art = ttk.Frame(band, width=216, height=74, style=role + ".Art.TFrame", takefocus=False)
+    art.grid(row=0, column=1, sticky="e")
     body = ttk.Frame(edge, padding=(18, 12, 18, 16), style="Paper.TFrame")
     body.pack(fill="x")
     return body, heading

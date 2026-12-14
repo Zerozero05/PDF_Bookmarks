@@ -81,14 +81,22 @@ class VisualConsistencyTests(unittest.TestCase):
                     p = ui_theme.apply_theme(self.root, theme)
                     for fg, bg in (("foreground", "surface"), ("foreground", "heading"),
                                    ("write_ink", "document_bar"), ("review_ink", "review_bar"),
+                                   ("review_ink", "review_end"), ("source_ink", "source_tint"),
+                                   ("target_ink", "target_tint"),
                                    ("document_text", "document_bar"), ("document_text", "review_bar"),
                                    ("muted", "paper_surround"), ("muted", "background"),
                                    ("context", "chapter"), ("pending", "chapter"),
+                                   ("foreground", "chapter"), ("pending", "surface"),
                                    ("error", "background"), ("success", "background"),
                                    ("selected_foreground", "selected_background"),
                                    ("action_foreground", "action"), ("action_foreground", "accent_active"),
                                    ("checkmark", "action")):
                         self.assertGreaterEqual(self.contrast(p[fg], p[bg]), 7, (fg, bg))
+                    self.assertGreaterEqual(self.contrast(p["chapter"], p["surface"]), 1.07)
+                    for role in ("Source", "Target"):
+                        style = role + ".PageView.TButton"
+                        self.assertEqual(self.style.lookup(style, "foreground", ("selected",)), p[role.lower() + "_ink"])
+                    self.assertEqual(self.style.lookup("Pending.Secondary.TButton", "foreground"), p["pending"])
                     for bg in ("surface", "chapter", "selected_background"):
                         self.assertGreaterEqual(self.contrast(p["accent"], p[bg]), 3, bg)
                     self.assertGreaterEqual(self.contrast(p["disabled"], p["background"]), 4.5)

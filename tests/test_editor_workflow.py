@@ -226,6 +226,20 @@ class EditorWorkflowTests(unittest.TestCase):
         self.assertFalse(self.editor.restore_draft_button.winfo_manager())
         self.assertFalse(self.errors)
 
+    def test_new_draft_offers_repair_and_browsing_does_not_recount_the_outline(self):
+        self.load()
+        button = self.editor._draft_repair_button
+        self.assertEqual(button.winfo_manager(), "grid")
+        with patch.object(self.editor, "_update_summary", wraps=self.editor._update_summary) as recount:
+            for index in (3, 4, 1, 0):
+                self.choose(index)
+            recount.assert_not_called()
+        button.invoke()
+        self.spin(lambda: not self.editor.busy)
+        self.assertEqual(self.editor.draft.entries[2].pdf_page, 4)
+        self.assertFalse(button.winfo_manager())
+        self.assertFalse(self.errors)
+
     def test_restored_missing_count_runs_existing_one_step_repair_and_tracks_undo(self):
         self.load()
         self.choose(0)

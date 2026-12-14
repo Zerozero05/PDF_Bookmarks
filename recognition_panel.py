@@ -25,6 +25,21 @@ def difference_label(record):
     return "、".join(fields) if len(fields) <= 2 and fields else "多项变化"
 
 
+def batch_candidates(diff):
+    """Keep unresolved destinations and their dependent additions for manual review."""
+    blocked = set()
+    for index, record in enumerate(diff.records):
+        if record.kind == "existing":
+            continue
+        target = record.after.pdf_page if record.after else None
+        if (record.kind not in ("change", "new") or record.protected
+                or type(target) is not int or not 1 <= target <= diff.page_count
+                or record.parent_id in blocked):
+            blocked.add(record.id)
+        else:
+            yield str(index)
+
+
 class RecognitionPanel(ttk.Frame):
     def __init__(self, parent, diff, method, *, compare, on_apply, on_point, on_close, on_manual,
                  whole_document=False, adopted=None, on_fold=None):
@@ -46,13 +61,13 @@ class RecognitionPanel(ttk.Frame):
         heading = ttk.Frame(self, style="Paper.TFrame")
         heading.grid(row=0, column=0, sticky="ew")
         heading.columnconfigure(2, weight=1)
-        self.fold_button = ttk.Button(heading, text=method, style="Disclosure.TButton", command=self._toggle_details)
+        self.fold_button = ttk.Button(heading, text=method, style="Paper.Disclosure.TButton", command=self._toggle_details)
         self.fold_button.grid(row=0, column=0, sticky="w")
         self.fold_button.state(["selected"])
-        self.list_button = ttk.Button(heading, style="Secondary.TButton", command=self._toggle_list)
+        self.list_button = ttk.Button(heading, style="Sheet.TButton", command=self._toggle_list)
         self.list_button.grid(row=0, column=1, padx=(6, 0))
         add_tooltip(self.list_button, "展开清单可跳选、定位手改或用 Ctrl、Shift 多选。")
-        self.close_button = ttk.Button(heading, text="关闭对照", style="Secondary.TButton", command=self.close)
+        self.close_button = ttk.Button(heading, text="关闭对照", style="Sheet.TButton", command=self.close)
         self.close_button.grid(row=0, column=3, sticky="e")
 
         self.body = ttk.Frame(self, style="Paper.TFrame")
@@ -89,7 +104,7 @@ class RecognitionPanel(ttk.Frame):
         self.footer = ttk.Frame(self, style="Paper.TFrame")
         self.footer.grid(row=2, column=0, sticky="ew", pady=(3, 0))
         self.footer.columnconfigure(1, weight=1)
-        self.browse_button = ttk.Button(self.footer, style="Secondary.TButton", command=self._browse)
+        self.browse_button = ttk.Button(self.footer, style="Sheet.TButton", command=self._browse)
         self.manual_button = ttk.Button(self.footer, text="定位手改", command=self.manual)
         self.apply_button = ttk.Button(self.footer, style="Accent.TButton", command=self.apply)
         self.more = ttk.Menubutton(self.footer, text="对照操作", style="Secondary.TMenubutton")
@@ -158,7 +173,7 @@ class RecognitionPanel(ttk.Frame):
             self.status_label.grid_remove()
 
     def _browse(self):
-        if self._list_open and self._whole_document and self._has_batch:
+        if self._list_open and self._whole_document and self._batch_ids:
             return self._select_changes()
         rows = self.tree.get_children()
         if not rows:
@@ -168,15 +183,14 @@ class RecognitionPanel(ttk.Frame):
         self._choose(rows[position])
 
     def _select_changes(self, _event=None):
-        ids = [iid for iid in self._displayed_rows if self._actionable(self.diff.records[int(iid)])
-               and not self.diff.records[int(iid)].protected]
+        ids = self._batch_ids
         self.tree.selection_set(ids)
         if ids:
             self.tree.focus(ids[0])
             self.tree.see(ids[0])
         self.selected()
         if not ids:
-            self.status.set("没有可批量采纳的差异。可逐条定位手改或授权替换。")
+            self.status.set("没有可批量采纳的差异。请单独核对页码或受保护条目。")
         return "break"
 
     def _fit_actions(self):
@@ -185,13 +199,13 @@ class RecognitionPanel(ttk.Frame):
         records = self.records()
         can_apply = bool(records) and all(self._actionable(r) for r in records)
         show_manual = len(records) == 1 and (self._list_open or not can_apply)
-        batch = self._list_open and self._whole_document and self._has_batch
+        batch = self._list_open and self._whole_document and self._batch_ids
         show_browse = len(self._displayed_rows) > 1
-        browse_text = "选可采纳项" if batch else "下一项"
+        browse_text = "选已定位项" if batch else "下一项"
         self.browse_button.configure(text=browse_text)
         self.apply_button.configure(text="采纳所选" if self._list_open else "采纳此项",
                                     state="normal" if can_apply else "disabled")
-        self.manual_button.configure(style="Secondary.TButton" if can_apply else "Accent.TButton")
+        self.manual_button.configure(style="Sheet.TButton" if can_apply else "Accent.TButton")
         required = sum(w.winfo_reqwidth() + 8 for w, visible in (
             (self.apply_button, can_apply), (self.manual_button, show_manual), (self.browse_button, show_browse))
             if visible)
@@ -250,8 +264,7 @@ class RecognitionPanel(ttk.Frame):
         if self.tree.get_children() != tuple(rows):
             self.tree.set_children("", *rows)
         self._displayed_rows = rows
-        self._has_batch = any(self._actionable(diff.records[int(iid)]) and not diff.records[int(iid)].protected
-                              for iid in rows)
+        self._batch_ids = [iid for iid in batch_candidates(diff) if iid in rows]
         self._last_displayed = None
         self.selection_hint = ""
         if not rows:
@@ -284,8 +297,9 @@ class RecognitionPanel(ttk.Frame):
         style = ttk.Style(self)
         self.detail.configure(background=style.lookup("Paper.TFrame","background"),
                               foreground=style.lookup("TLabel","foreground"))
-        self.detail.tag_configure("changed", foreground=style.lookup("Accent.TButton","foreground"),
-                                  background=style.lookup("Accent.TButton","background"))
+        for tag, role in (("original", "Source.Diff.TLabel"), ("changed", "Target.Diff.TLabel")):
+            self.detail.tag_configure(tag, foreground=style.lookup(role, "foreground"),
+                                      background=style.lookup(role, "background"), underline=True)
 
     def records(self):
         return [self.diff.records[int(i)] for i in self.tree.selection()]
@@ -300,9 +314,10 @@ class RecognitionPanel(ttk.Frame):
         if old and new and old.title != new.title:
             changes = SequenceMatcher(None, old.title, new.title, autojunk=False).get_opcodes()
             for side, (label, title) in enumerate((("原　", old.title), ("改　", new.title))):
+                tag = "changed" if side else "original"
                 self.detail.insert("end", ("\n" if side else "") + label)
                 for kind, a, b, c, d in changes:
-                    self.detail.insert("end", title[c:d] if side else title[a:b], ("changed",) if kind != "equal" else ())
+                    self.detail.insert("end", title[c:d] if side else title[a:b], (tag,) if kind != "equal" else ())
         else:
             self.detail.insert("end", (new or old).title)
         fields = []

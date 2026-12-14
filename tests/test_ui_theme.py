@@ -58,6 +58,31 @@ class ThemeTests(unittest.TestCase):
                 self.assertEqual(self.rgb(style.lookup("Accent.TButton", "foreground", ("disabled",))), self.rgb(p["disabled"]))
                 self.assertGreaterEqual(int(style.lookup("Review.Treeview", "rowheight")), 20)
 
+    def test_intake_illustration_yields_space_to_heading_on_narrow_windows(self):
+        self.root.geometry("420x360+32000+32000")
+        self.root.deiconify()
+        for theme in ui_theme.PALETTES:
+            ui_theme.apply_theme(self.root, theme)
+            body, title = ui_theme.intake_card(self.frame, "Review", "打开一本书，开始校对目录", .88)
+            self.root.update()
+            art = title.master.grid_slaves(row=0, column=1)[0]
+            self.assertTrue(art.winfo_ismapped())
+            self.assertEqual(title.winfo_width(), title.winfo_reqwidth())
+            self.assertLessEqual(title.winfo_x() + title.winfo_width(), art.winfo_x())
+            self.assertLess(art.winfo_width(), 216)
+            self.root.geometry("800x480+32000+32000")
+            self.root.update()
+            self.assertEqual(art.winfo_width(), 216)
+            self.assertEqual(art.winfo_x() + art.winfo_width(), title.master.winfo_width())
+            self.root.geometry("1600x600+32000+32000")
+            self.root.update()
+            self.assertEqual(body.master.winfo_width(), 900)
+            self.root.geometry("800x480+32000+32000")
+            self.root.update()
+            self.assertAlmostEqual(body.master.winfo_width(), self.frame.winfo_width() * .88, delta=1)
+            body.master.destroy()
+            self.root.geometry("420x360+32000+32000")
+
     def test_switching_themes_preserves_pixels_text_tree_and_window_geometry(self):
         geometry = self.root.geometry()
         for name in ("dark", "eye_care", "light", "eye_care", "dark", "light"):

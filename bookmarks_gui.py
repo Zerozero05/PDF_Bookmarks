@@ -175,6 +175,7 @@ class BookmarkWindow:
         self.workspace_tabs = ttk.Notebook(self.book_dock.host, style="WorkspaceBody.TNotebook", takefocus=False)
         self.book_dock.content = self.workspace_tabs
         self.workspace_tabs.place(x=0, y=0)
+        nav = self._navigation = ttk.Frame(self.root, style="Toolbar.TFrame", padding=(12, 3))
         self._resize_tag = f"BookmarkClient{id(self)}"
         self.root.bindtags((self._resize_tag, *self.root.bindtags()))
         self._resize_binding = self.root.bind_class(self._resize_tag, "<Configure>", self._resize_workspace)
@@ -188,9 +189,8 @@ class BookmarkWindow:
         from recognition_settings import SettingsHost
         self.recognition_settings = SettingsHost(self.workspace_tabs, self.recognition_profile,
                                                  self._recognition_defaults_changed)
-        nav = ttk.Frame(self.root, style="Toolbar.TFrame", padding=(12, 3))
         self.library_button = ttk.Button(nav, text="书籍工作区", command=self.book_workspace.toggle,
-                                         style="Disclosure.TButton")
+                                         style="Bar.Disclosure.TButton")
         self.library_button.grid(row=0, column=0, padx=(0, 8))
         self.book_dock.focus_anchor = self.library_button
         self.book_workspace.visibility_changed = self._display_workspace_selection
@@ -199,7 +199,7 @@ class BookmarkWindow:
         self.settings_button = ttk.Button(nav, text="识别设置", command=self._open_global_settings,
                                           style="Settings.Navigation.TButton")
         self.settings_button.grid(row=0, column=8, padx=2)
-        nav.place(x=0, y=0, relwidth=1)
+        nav.place(x=0, y=0, width=self.root.winfo_width())
         nav.bind("<Configure>", self._fit_navigation)
         header = workspace_header(self.main_page, "批量写入", "Write")
         self.current_book_label = ttk.Label(header, text=self.current_book.get(),
@@ -949,17 +949,17 @@ class BookmarkWindow:
         self._resize_last = time.monotonic()
         self._resize_count += 1
         if self._resize_after is None:
-            self._resize_after = self.root.after(24, self._flush_resize)
+            self._resize_after = self.root.after(24, self._queue_resize_layout)
 
-    def _flush_resize(self, checked_queue=False):
-        # A backed-up native loop can deliver fresh input just before this timer.
-        # Sample a few distinct sizes together, or finish promptly when input stops.
+    def _queue_resize_layout(self):
+        # Pending native resize events can overtake a timer. Read the final size
+        # once Tk has dispatched them, before laying out all three layers.
+        self._resize_after = self.root.after_idle(self._flush_resize)
+
+    def _flush_resize(self):
         remaining = math.ceil((self._resize_last + 0.024 - time.monotonic()) * 1000)
         if self._resize_count < 3 and remaining > 0:
-            self._resize_after = self.root.after(remaining, self._flush_resize)
-        elif self._resize_count < 3 and not checked_queue:
-            # Pick up pending geometry events without waiting for every child to repaint.
-            self._resize_after = self.root.after(0, self._flush_resize, True)
+            self._resize_after = self.root.after(remaining, self._queue_resize_layout)
         else:
             self._layout_workspace()
 
@@ -969,6 +969,8 @@ class BookmarkWindow:
         if not self.closed:
             size = self.root.winfo_width(), self.root.winfo_height()
             if size != self._workspace_size:
+                if self._workspace_size is None or size[0] != self._workspace_size[0]:
+                    self._navigation.place_configure(width=size[0])
                 self.book_dock.layout()
                 self._workspace_size = size
 

@@ -101,7 +101,7 @@ def _merge_book_paths(db, path, ids):
                 db.execute(f"UPDATE {table} SET book_id=? WHERE book_id=?", (target, b["id"]))
     for b in books:
         if b["id"] != target:
-            db.execute("UPDATE preferences SET value=? WHERE name='selection' AND value=?",
+            db.execute("UPDATE preferences SET value=? WHERE name IN ('selection','last_draft') AND value=?",
                        (str(target), str(b["id"])))
             db.execute("DELETE FROM books WHERE id=?", (b["id"],))
     task = (configured or [keep])[0]
@@ -159,15 +159,27 @@ class BookRegistry:
         row = self.db.execute("SELECT pdf FROM books WHERE id=?", (expected,)).fetchone()
         return expected if row and document_path(row[0]) == path else -1
 
-    def mark(self, pdf, *, review=None, writing=None, book_id=None):
+    def recent_draft(self):
+        if not self.path.is_file():
+            return None
+        row = self.db.execute("""SELECT b.id, b.pdf FROM preferences p JOIN books b
+            ON b.id=p.value WHERE p.name='last_draft'""").fetchone()
+        return (row["id"], Path(row["pdf"])) if row else None
+
+    def mark(self, pdf, *, review=None, writing=None, book_id=None, remember_draft=False):
         """Completion events can update an existing row, never recreate a removed book."""
         with self.db as db:
+            current = self.id_for(pdf, book_id)
             db.execute("""INSERT INTO book_steps(book_id, review, writing)
                 SELECT id, coalesce(?, ''), coalesce(?, '') FROM books WHERE id=?
                 ON CONFLICT(book_id) DO UPDATE SET
                     review=coalesce(?, book_steps.review), writing=coalesce(?, book_steps.writing)
                 WHERE review IS NOT coalesce(?, review) OR writing IS NOT coalesce(?, writing)""",
-                (review, writing, self.id_for(pdf, book_id), review, writing, review, writing))
+                (review, writing, current, review, writing, review, writing))
+            if remember_draft and current >= 0:
+                db.execute("""INSERT INTO preferences(name, value) VALUES('last_draft', ?)
+                    ON CONFLICT(name) DO UPDATE SET value=excluded.value WHERE value<>excluded.value""",
+                           (str(current),))
 
     def previewed(self, outcomes):
         with self.db as db:
@@ -261,6 +273,7 @@ def recognize(book, credentials, cancel, progress, *, current_draft=None):
                         png = render_source_crop(pdf, page, rect, max_width=1800, max_height=1800, exact=True)
                         check_request()
                         result = read_region(*credentials, png, book["layout"], cancel, context.for_page(page))
+                        del png
                     part = region_draft(result, pdf, count, page, rect)
                     order_page(part, book["layout"])
                     if receipts and n > done:

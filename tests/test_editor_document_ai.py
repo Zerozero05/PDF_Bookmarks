@@ -102,6 +102,34 @@ class EditorDocumentAiTests(unittest.TestCase):
             dialog.destroy()
             worker.assert_not_called()
 
+    def test_multi_select_and_filters_narrow_review_even_with_unsourced_issues(self):
+        editor = self.editor
+        editor._install_document_draft(Draft(self.pdf, 6, [
+            DraftEntry(1, "First", 1, 4, source_page=1),
+            DraftEntry(1, "Focus B", 2, 5, confidence="低", source_page=2),
+            DraftEntry(1, "Focus C", 3, 6, source_page=3),
+            DraftEntry(1, "Index", None, None),
+        ], [1, 2, 3], None, "OCR", []))
+        def check(expected):
+            editor._ai_proofread()
+            dialog = editor._review_windows["document_request"]
+            self.assertEqual(dialog.body.grid_slaves(row=3, column=1)[0].get(), expected)
+            dialog.destroy()
+        with patch("book_workspace.recognize") as send:
+            self.choose(0)
+            check("2")
+            editor.tree.selection_set("0", "2")
+            check("1, 3")
+            self.choose(0)
+            editor.search_text.set("Focus")
+            check("2–3")
+            editor.search_text.set("Index")
+            check("")
+            editor.search_text.set("missing title")
+            editor._ai_proofread()
+            self.assertIn("当前筛选没有目录项", editor.status.get())
+            send.assert_not_called()
+
     def test_generate_can_start_with_pdf_only_and_closing_the_send_sheet_sends_nothing(self):
         self.editor._set_pdf(self.pdf)
         self.assertIsNone(self.editor.draft)

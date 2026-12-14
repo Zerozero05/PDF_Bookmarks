@@ -247,6 +247,7 @@ class DirectoryWorkbenchTests(unittest.TestCase):
         with patch.object(toc_editor, "generate_toc") as recognize:
             self.assertTrue(editor._handle_drop_paths([self.pdf]))
             self.root.update()
+            self.spin(lambda: editor._outline_request is None)
             recognize.assert_not_called()
         self.assertEqual(Path(editor.pdf.get()), self.pdf)
         self.assertEqual(editor.source_tabs.index("current"), 0)

@@ -62,7 +62,7 @@ def show_document_request(parent, pdf, page_count, initial_pages, base, model, r
     scopes = {name: format_pages(pages) for name, pages in (scopes or {}).items()}
     page_text = tk.StringVar(window, scopes.get(start_scope, initial_pages))
     scope_text = tk.StringVar(window)
-    if len(scopes) > 1:
+    if len(scopes) > 1 or (scopes and not initial_pages):
         ttk.Label(form, text="本次校对").grid(row=2, column=0, sticky="w", pady=3)
         scope = ttk.Combobox(form, textvariable=scope_text, values=tuple(scopes), state="readonly", width=18)
         scope.grid(row=2, column=1, sticky="w", pady=3)

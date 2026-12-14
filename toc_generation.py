@@ -861,7 +861,7 @@ def _toc_continues(lines, parsed):
                              or _looks_toc(lines, parsed))
 
 
-def suggest_toc_pages(pdf_path, column_mode, cancel):
+def suggest_toc_pages(pdf_path, column_mode, cancel, *, first_heading=False):
     """Suggest a bounded run of printed contents pages from text, without loading OCR."""
     import pymupdf
     pages = []
@@ -873,9 +873,16 @@ def suggest_toc_pages(pdf_path, column_mode, cancel):
             if number > (pages[0] + 14 if pages else 25):
                 break
             page = doc[number - 1]
-            boxes = [(x0, y0, x1, y1, word, 1.) for x0, y0, x1, y1, word, *_ in page.get_text("words")]
+            words = page.get_text("words")
+            if first_heading and not any(_normal(w[4]) in {"目", "目录", "contents", "tableofcontents"} for w in words):
+                continue
+            boxes = [(x0, y0, x1, y1, word, 1.) for x0, y0, x1, y1, word, *_ in words]
             lines = _group_boxes(boxes, column_mode=column_mode, page_width=page.rect.width) if boxes else []
             parsed = _parse(lines)
+            if first_heading:
+                if len(parsed) >= 2 and any(_normal(line.text) in {"目录", "contents", "tableofcontents"} for line in lines):
+                    return [number]
+                continue
             looks_like_contents = _toc_continues(lines, parsed) if pages else _looks_toc(lines, parsed)
             if looks_like_contents:
                 pages.append(number)
@@ -1346,13 +1353,14 @@ def load_embedded_draft(pdf_path, *, cancel=None):
 
 
 @_generation_timings
-def generate_toc(pdf_path, *, toc_start=None, toc_end=None, offset=None, prefer_existing=False, progress=None, cancel=None, column_mode="auto", page_regions=None, force_ocr_pages=None, session_cache=None, timings=None):
+def generate_toc(pdf_path, *, toc_start=None, toc_end=None, offset=None, prefer_existing=False, progress=None, cancel=None, column_mode="auto", page_regions=None, force_ocr_pages=None, session_cache=None, timings=None, quick_open=False):
     """Recognize a reviewable draft without changing the PDF or its caches.
 
     ``page_regions`` maps actual PDF pages to optional normalized display
     ``rect``, ``split`` and per-page ``mode``. A separator overrides automatic
     layout, but regions never restrict the independent body-page evidence.
     Observed source locations stay in the draft and are not exported to JSON.
+    Quick open uses the first heading detected by suggest_toc_pages, without OCR.
     ``force_ocr_pages`` only overrides directory reads on those actual PDF
     pages. Body-page evidence still uses its independent, full-page path.
     ``session_cache`` is optional and never stores edited Draft objects.
@@ -1462,6 +1470,8 @@ def generate_toc(pdf_path, *, toc_start=None, toc_end=None, offset=None, prefer_
                         line.rect = _normalized_source(bounds, page.rect)
                     method = "文字提取"
                     _metric_count("text_pages")
+                elif quick_open:
+                    return [], page.rect.width, page.rect.height
                 else:
                     report(f"本地 OCR：PDF 第 {number}/{count} 页……")
                     scale = min(4.0, 1900 / max(page.rect.width, page.rect.height))
@@ -1548,8 +1558,9 @@ def generate_toc(pdf_path, *, toc_start=None, toc_end=None, offset=None, prefer_
         if offset is not None:
             apply_generated_mapping(draft, {"offset": offset})
             notes.append("使用用户指定固定偏移；仍须检查中途缺页或插页。")
-        elif not _resolve_page_labels(draft, doc, cancel=cancel) and infer_body_mapping(
-                draft, lambda number: read(number, directory=False), doc=doc, cancel=cancel):
+        elif not _resolve_page_labels(draft, doc, cancel=cancel, recover=not quick_open) and infer_body_mapping(
+                draft, lambda number: read(number, directory=False), doc=None if quick_open else doc,
+                require_sample=quick_open, cancel=cancel):
             draft.method = " + ".join(sorted(methods))
         _locate_chapter_openings(draft, doc, cancel)
         return _format_generated_titles(draft)
@@ -1565,7 +1576,7 @@ def apply_generated_mapping(draft, mapping):
             entry.note = note + " " + entry.note
 
 
-def _resolve_page_labels(draft, doc, *, anchors=(), cancel=None):
+def _resolve_page_labels(draft, doc, *, anchors=(), cancel=None, recover=True):
     """Resolve explicit decimal folios by range, including holes and numbering restarts."""
     rules = sorted(doc.get_page_labels(), key=lambda rule: rule["startpage"])
     if not any((rule.get("style") == "D" and not rule.get("prefix"))
@@ -1605,7 +1616,7 @@ def _resolve_page_labels(draft, doc, *, anchors=(), cancel=None):
             offsets[target - entry.printed_page] += 1
         elif str(entry.printed_page) not in targets:
             remaining.append(entry)
-    if remaining:
+    if remaining and recover:
         # A partially labelled book may still have printed folios on unlabelled pages.
         # Keep duplicates unresolved and never substitute a page with a different numeric label.
         search_offsets = [offset for offset, _ in offsets.most_common(2)]

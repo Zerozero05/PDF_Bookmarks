@@ -58,7 +58,8 @@ def review_hints(draft, numbering_style=None):
     return hints
 
 
-def review_scopes(draft, selection, numbering_style):
+def review_scopes(draft, selection, numbering_style, *, focus=""):
+    """A deliberate selection or filter limits the initial page list, even on a retry."""
     hints = review_hints(draft, numbering_style)
     def source(index):
         page = draft.entries[index].source_page
@@ -70,9 +71,13 @@ def review_scopes(draft, selection, numbering_style):
     scopes = {}
     if pages:
         scopes["全部已知目录页"] = sorted(pages)
-    if issues and issues != pages:
+    if issues and issues != pages and not (focus and issues == selected):
         scopes["疑点所在页"] = sorted(issues)
-    if selected and all(source(i) is not None for i in selection) and selected not in (issues, pages):
+    if focus:
+        unknown = sum(source(i) is None for i in selection)
+        if selected and selected != pages:
+            scopes[focus] = sorted(selected)
+    elif selected and all(source(i) is not None for i in selection) and selected not in (issues, pages):
         scopes["所选条目所在页"] = sorted(selected)
     return scopes, unknown
 
@@ -229,7 +234,7 @@ def document_diff(draft, parts, *, protected_indices=(), numbering_style="chapte
             raise BookmarkError("AI 条目的来源与本次目录原页不符。")
         if part.source_titles is not None and len(part.source_titles) != len(part.entries):
             raise BookmarkError("AI 条目和来源标题数量不符。")
-        rows.extend(deepcopy(part.entries))
+        rows.extend(part.entries)
         raw.extend(part.source_titles if part.source_titles is not None else [e.title for e in part.entries])
     known, titles, printed, targets = (defaultdict(list) for _ in range(4))
     scope = []
@@ -301,6 +306,9 @@ def document_diff(draft, parts, *, protected_indices=(), numbering_style="chapte
         if ci in conflicts:
             continue
         row, old = rows[ci], draft.entries[index]
+        # Only matched candidates with missing evidence may need a private copy.
+        if row.printed_page is None or row.pdf_page is None:
+            row = rows[ci] = deepcopy(row)
         if row.printed_page is None:
             row.printed_page = old.printed_page
         if row.pdf_page is None and old.pdf_page is not None:

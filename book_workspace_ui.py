@@ -13,7 +13,7 @@ from tkinterdnd2 import COPY, DND_FILES, REFUSE_DROP
 from book_workspace import EMBEDDED_REFERENCE, LOCAL, REVIEW, VISION, BookRegistry, review_json_path, worker
 from gui_support import dropped_pairs
 from session_cache import document_path, pdf_identity
-from ui_layout import fit_text, menu_group
+from ui_layout import fit_text, menu_group, reading_title
 from ui_theme import DetailTransition, add_tooltip
 
 
@@ -64,7 +64,6 @@ class BookWorkspace:
                                         command=self._toggle_search)
         self.search_toggle.pack(side="right")
         add_tooltip(self.search_toggle, "在书单中查找书名或状态。也可在书单按 Ctrl+F。")
-        ttk.Label(title, textvariable=self._count, style="Muted.TLabel").pack(side="left", padx=(5, 0))
         tools = ttk.Frame(frame)
         tools.grid(row=1, sticky="ew", pady=(2, 9))
         button = ttk.Menubutton(tools, text="操作", style="Secondary.TMenubutton")
@@ -177,11 +176,14 @@ class BookWorkspace:
         actions = ttk.Frame(frame)
         actions.grid(row=4, sticky="ew", pady=(8, 0))
         actions.columnconfigure(0, weight=1)
+        self._count_label = ttk.Label(actions, textvariable=self._count, style="Muted.TLabel", anchor="w")
+        self._count_label.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        self._count_label.grid_remove()
         self._selection_action = ttk.Button(actions, text="打开校对", command=self._use_selection)
-        self._selection_action.grid(row=0, column=0, sticky="ew")
+        self._selection_action.grid(row=1, column=0, sticky="ew")
         self._selection_action.grid_remove()
         self.return_button = ttk.Button(actions, text="收起", command=self.hide, style="Secondary.TButton")
-        self.return_button.grid(row=0, column=1, padx=(8, 0))
+        self.return_button.grid(row=1, column=1, padx=(8, 0))
         self.return_button.grid_remove()
         self.dock.action_rows = (tools,)
         self.tree.bind("<Control-a>", lambda _e: self.select_all())
@@ -247,11 +249,18 @@ class BookWorkspace:
             return
         while iid and (cell := tree.bbox(iid, column)):
             name, state, compact = self._displayed[iid]
-            if self._compact_list:
-                title = fit_text(compact.split("\n", 1)[0], self._book_font, cell[2] - 8)
-                value = f"{title}\n{state}"
-            else:
-                value = fit_text(name, self._book_font, cell[2] - 8)
+            stem = compact.split("\n", 1)[0]
+            label = stem if self._compact_list else name
+            width = cell[2] - 8
+            # Keep the original path for search and hover. On narrow shelves
+            # the author and year can otherwise consume the entire line.
+            if "_" in stem and self._book_font.measure(label) > width:
+                marker = "▸ " if stem.startswith("▸ ") else ""
+                citation = reading_title(stem[len(marker):])
+                if citation != stem[len(marker):]:
+                    label = marker + citation
+            title = fit_text(label, self._book_font, width)
+            value = f"{title}\n{state}" if self._compact_list else title
             if tree.set(iid, column) != value:
                 tree.set(iid, column, value)
             iid = tree.next(iid)
@@ -441,6 +450,10 @@ class BookWorkspace:
             caption = f"已选 {count} 本" if count > 1 else f"共 {total} 本" if total else ""
         if self._count.get() != caption:
             self._count.set(caption)
+            if caption:
+                self._count_label.grid()
+            else:
+                self._count_label.grid_remove()
         if count:
             action = "打开校对" if count == 1 else "开始所选"
             if self._selection_action.cget("text") != action:
@@ -700,7 +713,14 @@ class BookWorkspace:
         except (OSError, sqlite3.Error) as error:
             self.report(f"书单未保存目录路径：{error}")
 
-    def mark(self, pdf, stage, text, *, active=False, book_id=None):
+    def recent_draft(self):
+        try:
+            return self.registry.recent_draft()
+        except (OSError, sqlite3.Error) as error:
+            self.report(f"无法读取最近的校对记录：{error}")
+            return None
+
+    def mark(self, pdf, stage, text, *, active=False, book_id=None, remember_draft=False):
         try:
             book_id = self.registry.id_for(pdf, book_id)
             if book_id < 0:
@@ -710,7 +730,7 @@ class BookWorkspace:
                 self.live[key] = text
             else:
                 self.live.pop(key, None)
-                self.registry.mark(pdf, book_id=book_id, **{stage: text})
+                self.registry.mark(pdf, book_id=book_id, remember_draft=remember_draft, **{stage: text})
             self.changed()
         except (OSError, sqlite3.Error) as error:
             self.report(f"书籍状态未保存：{error}")
@@ -990,14 +1010,14 @@ class BookWorkspace:
             if same and not result and e._draft_identity == pdf_identity(pdf)[1:]:
                 self.set_current_book(b["id"])
                 return
-            if e.draft is not None and (not e._apply_auto(report=True) or not e.save_draft()):
-                return
             resume=e.store is not None and e.store.exists(pdf)
             if resume and result:
                 answer=messagebox.askyesnocancel("打开校对","是：继续上次校对。\n否：载入工作区识别结果作为当前草稿。",parent=self.window)
                 if answer is None:
                     return
                 resume=answer
+            if same and resume and not e._apply_auto(report=True):
+                return
             if not (same and resume):
                 if not e._set_pdf(pdf, book_id=b["id"]):
                     return
@@ -1008,6 +1028,11 @@ class BookWorkspace:
                 e.json.set(str(associated) if associated.is_file() else "")
                 e.mode = "edit" if e.json.get() else "generate"
                 e.source_tabs.select(1 if e.mode == "edit" else 0)
+                if not resume:
+                    from recognition_settings import LAYOUTS, label_for
+                    e.column_mode.set(label_for(LAYOUTS, b["layout"]))
+                    e.start.set(str(b["first"] or ""))
+                    e.end.set(str(b["last"] or ""))
                 if resume:
                     if not e.restore_draft():
                         return
@@ -1029,11 +1054,6 @@ class BookWorkspace:
                     e.open_pdf_bookmarks(automatic=True)
             e._book_id = b["id"]
             self.set_current_book(e._book_id)
-            if not resume:
-                from recognition_settings import LAYOUTS, label_for
-                e.column_mode.set(label_for(LAYOUTS, b["layout"]))
-                e.start.set(str(b["first"] or ""))
-                e.end.set(str(b["last"] or ""))
             if e.embedded:
                 host = e.window.master
                 if isinstance(host.master, ttk.Notebook):

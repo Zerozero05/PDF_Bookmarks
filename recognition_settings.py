@@ -239,7 +239,7 @@ class SettingsPage(ttk.Frame):
         for pane, row, note in (
                 (service, 9, "填好地址和密钥后自动获取模型，也可手动输入。勾选记住后，密钥保存在 Windows 凭据管理器。"),
                 (rules, 4, "新书使用这些默认值。可在「文件与识别」调整本书规则，恢复草稿时沿用草稿设置。"),
-                (writing, 4, "单本和批量共用。单本可在「本次选项」临时调整。")):
+                (writing, 4, "单本和批量共用。单本可在「写入详情」临时调整。")):
             label = ttk.Label(pane, text=note, style="PaperDetail.TLabel", justify="left", wraplength=480)
             label.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(10, 0))
             self.notes[pane] = label

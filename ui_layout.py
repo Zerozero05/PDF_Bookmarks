@@ -2,8 +2,18 @@
 
 from __future__ import annotations
 
+import re
 import tkinter as tk
 from tkinter import ttk
+
+
+def reading_title(stem):
+    """Put a Zotero-style title before its citation, without renaming the file."""
+    match = re.fullmatch(r"(.+?)_([0-9]{4})_(.+)", stem)
+    if match is None:
+        return stem
+    author, year, title = match.groups()
+    return f"{title} · {author} {year}"
 
 
 def fit_text(text, font, width):

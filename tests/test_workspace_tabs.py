@@ -25,6 +25,22 @@ import toc_editor
 from toc_generation import Draft, DraftEntry
 
 
+class WriteDifferenceTests(unittest.TestCase):
+    def test_only_unmatched_rows_appear_in_bookmark_comparison(self):
+        from current_write_ui import changed_bookmark_rows
+
+        start = [1, "前言", 2]
+        first = [1, "第一章", 4]
+        section = [2, "例题", 8]
+        changes = changed_bookmark_rows
+        self.assertEqual(changes([first, section], [first, section]), [])
+        self.assertEqual(changes([first, section], [start, first, section]), [(None, 0)])
+        self.assertEqual(changes([first, section, section], [first, section]), [(2, None)])
+        self.assertEqual(changes([first, section], [first, [2, "例题", 9]]), [(1, 1)])
+        self.assertEqual(changes([first, section], [[2, "第一章", 4], section]), [(0, 0)])
+        self.assertEqual(changes([first, section], [section, first]), [(0, None), (None, 1)])
+
+
 class WorkspaceTabTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="workspace-tabs-")
@@ -146,6 +162,41 @@ class WorkspaceTabTests(unittest.TestCase):
         self.assertEqual([child for child in self.root.winfo_children() if isinstance(child, tk.Toplevel)],
                          [self.main.titlebar_pin.popup] if self.main.titlebar_pin.popup is not None else [])
 
+    def test_resume_from_welcome_restores_book_and_selected_entry(self):
+        editor = self.editor()
+        self.load_sample(editor)
+        self.assertTrue(editor.save_draft())
+        editor.close()
+        self.main._open_editor(from_library=True)
+        reopened = self.main.editor
+        self.assertEqual(reopened._resume_open.winfo_manager(), "pack")
+        reopened._resume_open.invoke()
+        self.assertEqual(reopened.draft.pdf_path, self.pdf)
+        self.assertEqual(reopened.tree.selection(), ("1",))
+        self.assertEqual(len(reopened.draft.entries), 2)
+
+    def test_failed_draft_save_on_drop_preserves_edit_source_and_filter(self):
+        editor = self.editor()
+        draft = self.load_sample(editor)
+        source = self.folder / "原目录.json"
+        editor.json.set(str(source))
+        editor.search_text.set("基本概念")
+        editor._filter_changed()
+        other = self.folder / "另一册.pdf"
+        other.write_bytes(self.pdf.read_bytes())
+        with patch.object(editor.store, "save", side_effect=OSError("测试草稿写入失败")):
+            self.assertFalse(editor._handle_drop_paths([other]))
+        self.assertIs(editor.draft, draft)
+        self.assertEqual(editor.pdf.get(), str(self.pdf))
+        self.assertEqual(editor.json.get(), str(source))
+        self.assertEqual(editor.tree.selection(), ("1",))
+        self.assertIn("切换已暂停", editor.status.get())
+        self.assertGreaterEqual(self.main.book_workspace.book_id(other), 0)
+        self.assertTrue(editor._set_pdf(other))
+        self.assertEqual(editor.search_text.get(), "")
+        self.assertEqual(editor.json.get(), "")
+        self.assertTrue(editor.store.exists(self.pdf))
+
     def test_open_editor_embeds_a_frame_and_keeps_the_shared_worker(self):
         editor = self.editor()
         self.assertIsInstance(editor.window, ttk.Frame)
@@ -224,6 +275,87 @@ class WorkspaceTabTests(unittest.TestCase):
                 self.assert_window_stays(lambda: self.main.workspace_tabs.select(other))
                 self.assert_window_stays(lambda: self.main.workspace_tabs.select(page))
 
+    def test_temporary_controls_release_their_space_when_closed(self):
+        self.root.geometry("1100x800")
+        self.root.deiconify()
+        editor = self.editor()
+        self.load_sample(editor)
+        editor._fold_loaded_source()
+        self.spin(lambda: editor.body.winfo_height() > 300)
+        self.assertFalse(editor._book_rules.winfo_manager())
+        start = editor.body.winfo_rooty()
+        for opened in (True, False):
+            editor._set_busy(opened)
+            self.root.update()
+            self.assertEqual(bool(editor.cancel_button.winfo_ismapped()), opened)
+            self.assertEqual(editor.body.winfo_rooty(), start)
+        self.assertEqual(editor.body.winfo_rooty(), start)
+        for opened in (True, False):
+            editor._book_rules_open.set(opened)
+            editor._update_stage()
+            self.root.update()
+        self.assertEqual(editor.body.winfo_rooty(), start)
+
+    def test_source_centering_keeps_coordinates_relative_to_the_paper(self):
+        self.root.geometry("1100x860")
+        self.root.deiconify()
+        editor = self.editor()
+        draft = self.load_sample(editor)
+        editor._fold_loaded_source()
+        self.main.book_workspace.show()
+        self.root.update()
+        draft.entries[1].source_page = 1
+        editor.show_source()
+        self.spin(lambda: editor._displayed_page == 1)
+        canvas = editor.canvas
+        for width in (1100, 1240):
+            self.root.geometry(f"{width}x860")
+            self.spin(lambda: self.main._workspace_size == (width, 860))
+            self.assertLess(editor._photo.width(), canvas.winfo_width())
+            self.assertLess(editor._photo.height(), canvas.winfo_height())
+            self.assertAlmostEqual(canvas.canvasx(canvas.winfo_width() / 2), editor._photo.width() / 2, delta=1)
+            self.assertAlmostEqual(canvas.canvasy(canvas.winfo_height() / 2), editor._photo.height() / 2, delta=1)
+            self.assertEqual(canvas.xview(), (0.0, 1.0))
+            self.assertEqual(canvas.yview(), (0.0, 1.0))
+            point = SimpleNamespace(x=canvas.winfo_width() // 2, y=canvas.winfo_height() // 2)
+            x, y = editor._canvas_point(point)
+            self.assertAlmostEqual(x, .5, delta=.005)
+            self.assertAlmostEqual(y, .5, delta=.005)
+
+    def test_source_fits_narrow_preview_without_changing_target_or_manual_zoom(self):
+        self.root.geometry("1100x800")
+        self.root.deiconify()
+        editor = self.editor()
+        self.load_sample(editor)
+        self.spin(lambda: editor._displayed_page == 2 and 325 <= editor.canvas.winfo_width() < 650)
+        self.assertEqual(editor._preview_scale, 1)
+        editor.show_toc_page()
+        self.spin(lambda: editor._displayed_page == 1)
+        self.assertLessEqual(editor._photo.width(), editor.canvas.winfo_width())
+        self.assertEqual(editor.canvas.xview(), (0.0, 1.0))
+        fitted = editor._preview_scale
+        self.assertLess(fitted, 1)
+        editor._context_target()
+        self.spin(lambda: editor._displayed_page == 2)
+        self.assertEqual(editor._preview_scale, 1)
+        editor._visit_page(-1)
+        self.spin(lambda: editor._displayed_page == 1)
+        self.assertEqual(editor._preview_scale, fitted)
+        self.assertTrue(editor.save_draft())
+        editor.reset_preview_zoom()
+        self.spin(lambda: editor._displayed_token == editor._render_token and editor._preview_key[2] == 1)
+        editor._context_target()
+        self.spin(lambda: editor._displayed_page == 2)
+        editor.show_toc_page()
+        self.spin(lambda: editor._displayed_page == 1)
+        self.assertEqual(editor._preview_scale, 1)
+        self.assertTrue(editor.restore_draft())
+        self.spin(lambda: editor._displayed_page == 1 and editor._displayed_token == editor._render_token)
+        self.assertEqual(editor._preview_scale, fitted)
+        editor._context_target()
+        self.spin(lambda: editor._displayed_page == 2)
+        self.assertEqual(editor._preview_scale, 1)
+
     def test_width_drag_coalesces_layout_without_changing_preview_or_edits(self):
         self.root.maxsize(2000, 1400)
         self.root.geometry("1100x860+80+60")
@@ -233,6 +365,10 @@ class WorkspaceTabTests(unittest.TestCase):
         self.spin(lambda: self.main.workspace_tabs.winfo_width() == self.root.winfo_width())
         original, photo = deepcopy(asdict(model)), editor._photo
         configured = []
+        toolbar_widths = []
+        host_widths = []
+        self.main._navigation.bind("<Configure>", lambda event: toolbar_widths.append(event.width), add="+")
+        self.main.book_dock.host.bind("<Configure>", lambda event: host_widths.append(event.width), add="+")
         binding = self.main.workspace_tabs.bind(
             "<Configure>", lambda event: configured.append(event.width), add="+")
         widths = list(range(1120, 1321, 20))
@@ -257,6 +393,9 @@ class WorkspaceTabTests(unittest.TestCase):
                 self.assertEqual(configured[-1], widths[-1])
                 self.assertLess(len(configured), len(widths) // 2,
                                 "连续拖宽时仍逐次重排全部控件。")
+                for received_widths in (toolbar_widths, host_widths):
+                    self.assertEqual(received_widths[-1], widths[-1])
+                    self.assertLess(len(received_widths), len(widths) // 2)
                 self.assertEqual(asdict(model), original)
                 self.assertIs(editor._photo, photo)
                 submit.assert_not_called()
@@ -308,6 +447,43 @@ class WorkspaceTabTests(unittest.TestCase):
             self.assertIs(self.main._active_editor(), original)
         finally:
             self.main.workspace_tabs.unbind("<Configure>", binding)
+
+    def test_repair_and_preview_waits_for_confirmation_and_is_undoable(self):
+        editor = self.editor()
+        draft = self.load_sample(editor)
+        draft.entries[1].pdf_page = None
+        editor._refresh(0)
+        editor.preview_page.set("3")
+        editor.show_page()
+        self.spin(lambda: editor._displayed_page == 3)
+        before = self.pdf.read_bytes()
+        with patch.object(self.main, "write_workspace_plan") as write:
+            self.assertEqual(editor.write_pdf_button.cget("text"), "补全并预览写入…")
+            editor.write_pdf_button.invoke()
+            self.spin(lambda: editor._write_sheet is not None)
+            self.assertEqual(draft.entries[1].pdf_page, 2)
+            self.assertIn("补全了 1 项", editor.status.get())
+            self.assertFalse(draft.entries[1].confirmed)
+            self.spin(lambda: editor._displayed_page == 1 and editor._photo is not None)
+            self.assertEqual(editor._displayed_token, editor._render_token)
+            editor._write_sheet.cancel_button.invoke()
+            editor.undo()
+            self.assertIsNone(editor.draft.entries[1].pdf_page)
+            write.assert_not_called()
+        self.assertEqual(before, self.pdf.read_bytes())
+
+    def test_unresolved_destination_stops_before_write_and_selects_the_row(self):
+        editor = self.editor()
+        draft = self.load_sample(editor)
+        draft.entries[1].pdf_page = draft.entries[1].printed_page = None
+        editor._refresh(0)
+        with patch.object(self.main, "write_workspace_plan") as write:
+            editor.write_pdf_button.invoke()
+            self.spin(lambda: not editor.busy)
+            self.assertIn("剩余 1 项", editor.status.get())
+            self.assertEqual(editor.tree.selection(), ("1",))
+            self.assertIsNone(editor._write_sheet)
+            write.assert_not_called()
 
     def test_review_writes_only_current_pdf_and_keeps_json_and_selection(self):
         pdf = self.folder / "单书写入.pdf"
@@ -414,6 +590,10 @@ class WorkspaceTabTests(unittest.TestCase):
         self.spin(lambda: editor._write_sheet is not None)
         sheet = editor._write_sheet
         self.assertTrue(sheet.options_button.instate(["selected"]))
+        old, new = (label.cget("text") for label, _tip in sheet._change_labels)
+        self.assertIn("原有章节", old)
+        self.assertIn("PDF 第 3 页", new)
+        self.assertIn("新章节", new)
         self.assertTrue(sheet.confirm_button.instate(["disabled"]))
         sheet.replace_toggle.invoke()
         self.main._show_recognition_settings("writing")
@@ -882,6 +1062,44 @@ class WorkspaceTabTests(unittest.TestCase):
             self.assertEqual(editor.draft.entries[0].title, "校订本")
         self.assertEqual(pdf.read_bytes(), before)
 
+    def test_drop_uses_text_and_page_labels_then_reopens_the_draft_without_recognition(self):
+        pdf = self.folder / "Text only.pdf"
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            page.insert_text((55, 60), "Contents")
+            page.insert_text((55, 100), "Chapter 1 Foundations .......... 1")
+            page.insert_text((55, 140), "Chapter 2 Methods .......... 2")
+            doc.new_page()
+            doc.new_page()
+            doc.set_page_labels([{"startpage": 0, "style": "r"}, {"startpage": 1, "style": "D"}])
+            doc.save(pdf)
+        editor = self.editor()
+        before = pdf.read_bytes()
+        with patch("toc_generation._ocr_lines") as ocr, patch("vision_review.read_region") as remote:
+            editor._handle_drop_paths([pdf])
+            self.spin(lambda: editor._outline_request is None)
+            self.assertIsNotNone(editor.draft, editor.status.get())
+            self.assertEqual([e.pdf_page for e in editor.draft.entries], [1, 2, 3])
+            editor.tree.selection_set("1")
+            editor.tree.focus("1")
+            editor._selected()
+            editor.title.set("Edited chapter")
+            editor.update_entry()
+            self.assertTrue(editor.save_draft())
+            self.assertTrue(editor.history.can_undo)
+            editor._handle_drop_paths([self.pdf])
+            self.spin(lambda: editor._outline_request is None)
+            self.assertFalse(editor.history.can_undo)
+            self.assertFalse(editor._entry_tokens)
+            with patch("toc_editor.generate_toc") as generate:
+                editor._handle_drop_paths([pdf])
+                self.assertEqual(editor.draft.entries[1].title, "Edited chapter")
+                self.assertEqual(editor.tree.selection(), ("1",))
+                generate.assert_not_called()
+            ocr.assert_not_called()
+            remote.assert_not_called()
+        self.assertEqual(pdf.read_bytes(), before)
+
     def test_late_bookmarks_cannot_replace_another_book(self):
         editor = self.editor()
         pdf = self.folder / "慢速书.pdf"
@@ -939,6 +1157,30 @@ class WorkspaceTabTests(unittest.TestCase):
         self.assertTrue(shelf.add_paths([self.pdf]))
         self.assertEqual(shelf.search_text.get(), "")
         self.assertEqual(shelf.selected()[0]["pdf"], str(self.pdf))
+
+    def test_citation_filename_prioritizes_title_but_keeps_author_search_and_path(self):
+        self.root.geometry("1100x800")
+        self.root.deiconify()
+        shelf = self.main.book_workspace
+        shelf.show()
+        shelf.dock._set_width(170)
+        pdf = self.folder / "Chow和Hale_1982_Methods of bifurcation theory.pdf"
+        pdf.write_bytes(self.pdf.read_bytes())
+        self.assertTrue(shelf.add_paths([pdf]))
+        book_id = shelf.book_id(pdf)
+        shelf.set_current_book(book_id)
+        iid = str(book_id)
+        self.spin(lambda: shelf._compact_list and shelf.tree.set(iid, "compact").startswith("▸ Methods"))
+        title = shelf.tree.set(iid, "compact").splitlines()[0]
+        self.assertLessEqual(shelf._book_font.measure(title), shelf.tree.bbox(iid, "compact")[2] - 8)
+        shelf._focus_search()
+        shelf.search_text.set("Hale 1982")
+        self.spin(lambda: shelf.tree.get_children() == (iid,))
+        self.assertEqual(shelf.selected()[0]["pdf"], str(pdf))
+        editor = self.main.editor
+        editor.pdf.set(str(pdf))
+        self.assertEqual(editor.book_name.get(), "Methods of bifurcation theory · Chow和Hale 1982")
+        self.assertEqual(editor._book_name_tip.text, str(pdf))
 
     def test_long_shelf_title_is_fitted_without_changing_search_or_filename(self):
         self.root.maxsize(2000, 1400)
@@ -1078,6 +1320,7 @@ class WorkspaceTabTests(unittest.TestCase):
         self.root.update()
         self.assertFalse(editor._editor_filters.winfo_ismapped())
         self.assertIn("筛出 1 项", editor.summary.get())
+        self.assertEqual(editor._filter_toggle.cget("text"), "「基本概念」")
         self.assertTrue(editor.clear_results_button.winfo_ismapped())
         editor.clear_results_button.invoke()
         self.root.update()

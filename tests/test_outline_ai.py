@@ -57,6 +57,17 @@ class OutlineAITests(unittest.TestCase):
         self.assertEqual(unknown, 1)
         self.assertNotIn("所选条目所在页", scopes)
 
+    def test_batch_review_excludes_unresolved_parents_their_children_and_protected_entries(self):
+        from recognition_panel import batch_candidates
+        from review_tools import RecognitionDiff, RecognitionRecord
+        def candidate(i, page, *, parent=None, protected=False):
+            return RecognitionRecord(f"candidate:{i}", "new", (), i, None, DraftEntry(1, "Title", i, page),
+                                     protected, 1, None, parent_id=parent)
+        diff = RecognitionDiff((candidate(0, 4), candidate(1, None), candidate(2, 5, parent="candidate:1"),
+                                candidate(3, 9), candidate(4, 6, protected=True), candidate(5, 8)),
+                               1, None, (), self.pdf, 8, None)
+        self.assertEqual(list(batch_candidates(diff)), ["0", "5"])
+
     def test_skipped_directory_evidence_breaks_the_parent_path_but_a_blank_leaf_does_not(self):
         self.assertEqual(page_groups([1, 3, 5], [1, 3, 4, 5], True), {1: 0, 3: 0, 5: 1})
         self.assertEqual(page_groups([1, 3], [1, 3], False), {1: 0, 3: 0})

@@ -11,7 +11,7 @@ class BookDock:
         self.parent = parent
         self.owner = parent.winfo_toplevel()
         self.host = ttk.Frame(parent)
-        self.host.place(relwidth=1, relheight=1)
+        self.host.place(x=0, y=0)
         # Only a classic Frame can be promoted with Tk's wm manage. Its children
         # keep their widget paths, selection, bindings and outstanding callbacks.
         self.panel_parent = tk.Frame(parent, borderwidth=0, highlightthickness=0)
@@ -255,12 +255,12 @@ class BookDock:
         layout = (left, inset, width, height)
         if self._work_layout == layout:
             return
-        if self._work_layout is None or self._work_layout[:2] != layout[:2]:
-            self.host.place(x=left, relwidth=1, width=-inset, relheight=1)
+        # Resize both layers together. A relative host would repaint at the
+        # native drag rate even while the notebook skips intermediate sizes.
+        available = max(1, width - inset)
+        self.host.place(x=left, width=available, height=height)
         self._work_layout = layout
-        # The owner's resize callback coalesces drag events. Let the host clip
-        # immediately, then size its expensive document widgets at that cadence.
-        self.content.place(x=0, y=0, width=max(1, width - inset), height=height)
+        self.content.place(x=0, y=0, width=available, height=height)
 
     @staticmethod
     def _parents(widget):

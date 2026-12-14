@@ -28,6 +28,20 @@ class BookWorkspaceTests(unittest.TestCase):
                        (str(self.pdf), VISION, 1, 1, "double", "排队中", "job"))
             self.book = dict(db.execute("SELECT * FROM books").fetchone())
 
+    def test_recent_draft_follows_saved_work_not_selection_or_deleted_books(self):
+        book_id = self.book["id"]
+        with closing(BookRegistry(self.path)) as registry:
+            registry.mark(self.pdf, review="待校对", book_id=book_id)
+            self.assertIsNone(registry.recent_draft())
+            registry.mark(self.pdf, review="校对中", book_id=book_id, remember_draft=True)
+        with closing(BookRegistry(self.path)) as registry:
+            self.assertEqual(registry.recent_draft(), (book_id, self.pdf))
+            with registry.db as db:
+                db.execute("DELETE FROM books WHERE id=?", (book_id,))
+            registry.add([(self.pdf, None)], "auto")
+            registry.mark(self.pdf, review="校对中", book_id=book_id, remember_draft=True)
+            self.assertIsNone(registry.recent_draft())
+
     def test_batch_embedded_outline_as_local_source_and_ai_reference(self):
         pdf = self.pdf.with_name("已有书签.pdf")
         with pymupdf.open(self.pdf) as document:

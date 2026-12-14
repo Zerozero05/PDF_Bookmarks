@@ -234,8 +234,13 @@ class DeleteShortcutTests(unittest.TestCase):
         self.question.assert_not_called()
 
     def test_compact_menus_keep_draft_add_move_and_preview_actions(self):
+        page_tools = self.editor.preview_location_menu.master
+        self.assertEqual([page_tools.entrycget(i, "label") for i in range(page_tools.index("end") + 1)],
+                         ["定位", "页码与落点", "页面显示", "设置选区", "识别工具"])
+        recognition = page_tools.nametowidget(page_tools.entrycget("识别工具", "menu"))
+        self.assertIs(page_tools.nametowidget(page_tools.entrycget("设置选区", "menu")), self.editor.region_menu)
         for menu in (self.editor.entry_menu, self.editor.draft_menu, self.editor.context_menu,
-                     self.editor.preview_location_menu.master):
+                     page_tools, recognition):
             choices = [i for i in range(menu.index("end") + 1) if menu.type(i) != "separator"]
             self.assertLessEqual(len(choices), 5)
         self.choose(1)
