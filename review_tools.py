@@ -30,6 +30,7 @@ class ReviewIssue:
     category: str
     code: str
     message: str
+    related_index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -237,7 +238,8 @@ def diagnose_draft(draft, *, numbering_style=None, require_confirmation=True):
         if previous is not None and number[-1] > previous[1] + 1:
             earlier = ".".join(map(str, (*number[:-1], previous[1])))
             issues.append(ReviewIssue(index, "warning", "hierarchy", "number_gap",
-                f"节号从 {earlier} 跳到 {match[1]}，疑似漏节。请对照第 {previous[0] + 1} 项与当前行之间的原文。"))
+                f"节号从 {earlier} 跳到 {match[1]}，疑似漏节。请对照第 {previous[0] + 1} 项与当前行之间的原文。",
+                related_index=previous[0]))
         sequence[key] = (index, number[-1])
     return issues
 
@@ -347,7 +349,7 @@ def _content(entry):
 
 
 def _protected_entry(entry):
-    return (entry.confirmed is True or entry.confidence == "已导入"
+    return (entry.confirmed is True or entry.reset_point or entry.confidence == "已导入"
             or any(word in (entry.confidence + entry.note) for word in ("手工", "人工修改")))
 
 
@@ -714,6 +716,7 @@ def merge_recognition(draft, diff, accepted_ids, *, allow_protected=()):
                 source_title = source_by_entry[id(prior)]
             if entry.pdf_page == prior.pdf_page and entry.target_point is None:
                 entry.target_point = prior.target_point
+                entry.reset_point = prior.reset_point
             result.entries[index] = entry
             changed_indices.add(index)
         elif record.kind == "new":
@@ -760,3 +763,48 @@ def merge_recognition(draft, diff, accepted_ids, *, allow_protected=()):
     if source_by_entry is not None:
         result.source_titles = [source_by_entry[id(entry)] for entry in merged]
     return result
+
+
+def deletion_signature(entry):
+    """Compare the same source row only. Do not suppress a repeated title elsewhere."""
+    import re
+    title = re.sub(r"\s+", " ", entry.title.strip())
+    title = re.sub(r"^(\d+(?:\.\d+)+)\.(?=\s)", r"\1", title)
+    return title, entry.printed_page, entry.source_page
+
+
+def respect_editor_choices(diff, deleted, *, preserve_numbering=False, show_deleted=False):
+    """Hide rejected inserts and avoid adding a dot to a user's section number."""
+    import re
+    from dataclasses import replace
+    suppressed = set()
+    rows = []
+    for record in diff.records:
+        old, new = record.before, record.after
+        if record.parent_id in suppressed or (
+                new and record.kind in ("new", "ambiguous") and not record.existing_indices
+                and deletion_signature(new) in deleted and (new.source_page or new.printed_page)):
+            suppressed.add(record.id)
+            record = replace(record, protected=True) if show_deleted else replace(record, kind="existing")
+        elif not preserve_numbering and old and new and record.kind == "change":
+            plain = re.sub(r"^(\d+(?:\.\d+)+)\.(?=\s)", r"\1", new.title)
+            if plain == old.title and new.title != plain:
+                new = replace(new, title=old.title)
+                kind = "existing" if _content(new) == _content(old) and not record.parent_id else record.kind
+                record = replace(record, kind=kind, after=new, source_title=old.title)
+        rows.append(record)
+    return replace(diff, records=tuple(rows))
+
+
+def restrict_change(diff, record, field):
+    """Expose one changed field without implicitly accepting sibling edits."""
+    from dataclasses import replace
+    if record.kind != "change" or record.parent_id or not record.before:
+        raise ValueError("涉及新增或上级变更，请完整核对。")
+    old, new = record.before, record.after
+    fields = {"title": ("title",), "level": ("level",), "page": ("pdf_page", "printed_page", "target_point", "reset_point")}[field]
+    after = replace(old, **{name: getattr(new, name) for name in fields})
+    if old == after:
+        raise ValueError("该字段没有变化。")
+    changed = replace(record, after=after, source_title=after.title)
+    return replace(diff, records=tuple(changed if r.id == record.id else r for r in diff.records))

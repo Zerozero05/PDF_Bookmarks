@@ -14,9 +14,17 @@ def _digest(data):
 def draft_identity(draft):
     if draft is None:
         return None
-    return _digest([draft.mapping, draft.toc_pages,
-                    [(e.title, e.level, e.printed_page, e.pdf_page, e.confirmed, e.source_page,
-                      e.source_rect, e.target_point) for e in draft.entries]])
+    # Confirmation alone does not change the model input. Low-confidence hints do.
+    # Preserve the original receipt key for ordinary unconfirmed rows.
+    rows = [(e.title, e.level, e.printed_page, e.pdf_page, False, e.source_page,
+             e.source_rect, e.target_point) for e in draft.entries]
+    hints = [(i, e.confidence == "低" and not e.confirmed, "未识别到完整上级标题" in e.note)
+             for i, e in enumerate(draft.entries)
+             if (e.confidence == "低" and not e.confirmed) or "未识别到完整上级标题" in e.note]
+    values = [draft.mapping, draft.toc_pages, rows]
+    if hints:
+        values.append([hints, "OCR" in draft.method.upper()])
+    return _digest(values)
 
 
 def signature(book, document, service, pages, reference, *, legacy=False):

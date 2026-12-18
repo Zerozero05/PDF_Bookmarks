@@ -7,12 +7,16 @@ import tkinter as tk
 from tkinter import ttk
 
 
+def citation_parts(stem):
+    match = re.fullmatch(r"(.+?)_([0-9]{4})_(.+)", stem)
+    return match.groups() if match else ("", "", stem)
+
+
 def reading_title(stem):
     """Put a Zotero-style title before its citation, without renaming the file."""
-    match = re.fullmatch(r"(.+?)_([0-9]{4})_(.+)", stem)
-    if match is None:
+    author, year, title = citation_parts(stem)
+    if not author:
         return stem
-    author, year, title = match.groups()
     return f"{title} · {author} {year}"
 
 
@@ -27,6 +31,40 @@ def fit_text(text, font, width):
         else:
             high = middle - 1
     return text[:low] + "…"
+
+
+def fit_book_title(title, font, width, prefix_length=0):
+    """Keep the distinguishing part of similar titles visible, e.g. the volume number."""
+    clipped = fit_text(title, font, width)
+    if not prefix_length or clipped == title or len(clipped) > prefix_length + 2:
+        return clipped
+    start = min(prefix_length, len(title) - 1)
+    while start > 0 and title[start - 1].isdigit():
+        start -= 1
+    if start and title[start - 1] == "第":
+        start -= 1
+    if not start:
+        return clipped
+    fragment = title[start:start + 5].strip()
+    while fragment and font.measure("…" + fragment) > width:
+        fragment = fragment[:-1]
+    if not fragment:
+        return clipped
+    head = fit_text(title, font, width - font.measure(fragment))
+    return head + fragment if font.measure(head + fragment) <= width else "…" + fragment
+
+
+def visible_cells(tree, column):
+    """Walk visible rows of a flat list, including a partially scrolled first row."""
+    for y in range(1, tree.winfo_height(), 4):
+        iid = tree.identify_row(y)
+        if iid and tree.bbox(iid, column):
+            break
+    else:
+        return
+    while iid and (cell := tree.bbox(iid, column)):
+        yield iid, cell
+        iid = tree.next(iid)
 
 
 def menu_group(parent, label):
@@ -245,7 +283,9 @@ class ColumnMemory:
         tree = self.tree
         if self._closed or self._widths or self._dragged or tree.winfo_width() <= 1:
             return
-        title = "#0" if "tree" in map(str, tree.tk.splitlist(tree.cget("show"))) else "title"
+        title = "name" if "name" in tree.cget("columns") else "title"
+        if "tree" in map(str, tree.tk.splitlist(tree.cget("show"))):
+            title = "#0"
         displayed = tuple(map(str, tree.tk.splitlist(tree.cget("displaycolumns"))))
         if displayed == ("#all",):
             displayed = tree.cget("columns")

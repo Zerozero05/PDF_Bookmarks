@@ -15,6 +15,55 @@ class OutlineWorkflowUITests(unittest.TestCase):
     show = fixtures.EditorRegionUITests.show
     event = fixtures.EditorRegionUITests.event
 
+    def test_tools_search_and_reject_stale_chapter(self):
+        from outline_actions import chapter
+        self.select(1)
+        ed = self.editor
+        ed.open_outline_tools()
+        dialog = ed._review_windows["tools"]
+        self.assertLessEqual(len(next(c for c in dialog.body.winfo_children()
+                                      if isinstance(c, ttk.Treeview)).get_children()), 6)
+        group = next(c for c in dialog.body.winfo_children() if isinstance(c, ttk.Frame))
+        search = next(c for c in group.winfo_children() if isinstance(c, ttk.Entry)
+                      and not isinstance(c, ttk.Combobox))
+        search.insert(0, "迁移 版本")
+        tree = next(c for c in dialog.body.winfo_children() if isinstance(c, ttk.Treeview))
+        self.assertEqual(len(tree.get_children()), 1)
+        dialog.destroy()
+        chapter(ed)
+        dialog = ed._review_windows["chapter_text"]
+        ed.draft.entries[1].title = "Manually changed"
+        button = next(w for w in dialog.footer.winfo_children() if w.cget("text") == "应用到草稿")
+        button.invoke()
+        self.assertIn("已变化", dialog.status.get())
+        self.assertEqual(ed.draft.entries[1].title, "Manually changed")
+        dialog.destroy()
+
+    def test_selected_crop_asks_before_submitting_and_stale_selection_blocks_send(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        self.select(1)
+        ed = self.editor
+        requests = []
+        def offer(parent, page, png, base, model, send):
+            requests.append((page, png, send))
+            return SimpleNamespace(winfo_exists=lambda: False)
+        with patch.object(ed, "_ensure_vision", return_value=True), \
+                patch.object(ed.recognition_profile, "credentials",
+                             return_value=(ed.recognition_profile.base, ed.recognition_profile.model, "example")), \
+                patch("vision_review.chat_endpoint"), patch("vision_review.read_region") as submit, \
+                patch("review_dialogs.show_vision_request", side_effect=offer):
+            ed.review_selected_crop()
+            self.spin(lambda: bool(requests))
+            self.assertEqual(requests[0][0], 1)
+            self.assertTrue(requests[0][1].startswith(b"\x89PNG"))
+            submit.assert_not_called()
+            self.select(2)
+            with self.assertRaisesRegex(ValueError, "选区已变化"):
+                requests[0][2]()
+            submit.assert_not_called()
+            ed._review_windows.pop("vision", None)
+
     def test_click_anchor_and_undo(self):
         self.select(1)
         self.show(4, toc=False)
@@ -25,6 +74,12 @@ class OutlineWorkflowUITests(unittest.TestCase):
         self.assertEqual(entry.pdf_page,4)
         self.assertAlmostEqual(entry.target_point[1],.35,places=2)
         self.assertFalse(entry.confirmed)
+        ed.clear_destination()
+        self.assertIsNone(ed.draft.entries[1].target_point)
+        self.assertTrue(ed.draft.entries[1].reset_point)
+        ed.undo()
+        self.assertFalse(ed.draft.entries[1].reset_point)
+        self.assertAlmostEqual(ed.draft.entries[1].target_point[1], .35, places=2)
         ed.undo()
         self.assertEqual(ed.draft.entries[1].pdf_page,3)
         self.assertIsNone(ed.draft.entries[1].target_point)

@@ -41,6 +41,9 @@ DEFAULT_CONFIG = {
     "editor_topmost": False,
     "editor_confirm_multi_delete": True,
     "editor_require_confirmation": False,
+    "bookmark_style": "preserve",
+    "editor_auto_body": False,
+    "editor_reduce_motion": False,
     "editor_auto_save": True,
     "focus_mode": False,
     "main_focus_mode": False,
@@ -136,6 +139,8 @@ def sanitize_settings(settings) -> dict:
                 if isinstance(column, str) and column in _COLUMN_NAMES[name]
                 and type(width) is int and 30 <= width <= 3000
             }
+            continue
+        if name == "bookmark_style" and value not in {"preserve", "bold", "blue", "italic"}:
             continue
         if name == "existing" and value not in {"skip", "replace"}:
             continue

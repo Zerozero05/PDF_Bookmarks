@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-import math
 import os
 from pathlib import Path
 import queue
-import time
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
@@ -20,7 +18,7 @@ from gui_support import (PreviewWheel, delete_written_toc, dropped_pairs, load_s
 from ui_theme import (DetailTransition, add_tooltip, animate_workspace_marker, apply_app_icon,
                       apply_theme, apply_ui_scale, intake_card, refresh_command_menu, refresh_theme_widgets, workspace_header)
 from help_dialog import show_help
-from ui_layout import ColumnMemory, PaneMemory, fit_text
+from ui_layout import ColumnMemory, PaneMemory, fit_text, visible_cells
 from window_controls import TitlebarPin
 from shortcut_keys import ShortcutProfile
 from session_cache import SessionCache, document_path, pdf_identity
@@ -34,8 +32,9 @@ class BookmarkWindow:
         self.root, self.settings_path = root, settings_path
         from recognition_settings import RecognitionPreferences
         self.recognition_profile = RecognitionPreferences(settings, settings_path)
+        self.root._reduce_motion = self.recognition_profile.reduce_motion
         if getattr(root, "_pdf_session_cache", None) is None:
-            root._pdf_session_cache = SessionCache()
+            root._pdf_session_cache = SessionCache(max_bytes=40 * 1024 * 1024)
         self.session_cache = root._pdf_session_cache
         self.theme = tk.StringVar(master=root, value=settings["theme"])
         self.ui_scale = tk.IntVar(master=root, value=settings["ui_scale"])
@@ -55,7 +54,6 @@ class BookmarkWindow:
         self._closing_app = False
         self._empty_after = None
         self._resize_after = None
-        self._resize_last = 0.0
         self._resize_count = 0
         self._requested_size = None
         self._workspace_size = None
@@ -77,6 +75,7 @@ class BookmarkWindow:
         self.file_filter = tk.StringVar(master=root, value="全部")
         self.file_filter_status = tk.StringVar(master=root, value="共 0 本")
         self._file_filter_after = None
+        self._queue_fit_after = None
         self._file_details = None
         self._removed_files = set()
         self._render_token = 0
@@ -107,7 +106,7 @@ class BookmarkWindow:
         self.file_detail = tk.StringVar(value="选择一本查看书签；勾选决定是否写入。")
         self.current_book = tk.StringVar(value="尚未选择 PDF")
         self.current_file_summary = tk.StringVar(value="选择查看与勾选写入相互独立。")
-        self.page_status = tk.StringVar(value="点击书签查看目标页面（只读）")
+        self.page_status = tk.StringVar(value="只读预览")
         self.preview_heading = tk.StringVar(value="原页预览")
         self.preview_zoom = tk.StringVar(value="100%")
         self.write_options_summary = tk.StringVar()
@@ -130,7 +129,7 @@ class BookmarkWindow:
         self._layout_memories = {
             "main_pane_ratio": PaneMemory(self.main_body, ratio=settings["main_pane_ratio"]),
             "main_preview_ratio": PaneMemory(self.preview_body, ratio=settings["main_preview_ratio"]),
-            "file_column_widths": ColumnMemory(self.file_tree, widths=settings["file_column_widths"]),
+            "file_column_widths": ColumnMemory(self.file_tree, widths=settings["file_column_widths"], fit_title=True),
             "bookmark_column_widths": ColumnMemory(self.bookmark_tree, widths=settings["bookmark_column_widths"],
                                                    fit_title=True),
         }
@@ -196,7 +195,7 @@ class BookmarkWindow:
         self.book_workspace.visibility_changed = self._display_workspace_selection
         self._build_menus(nav)
         nav.columnconfigure(7, weight=1)
-        self.settings_button = ttk.Button(nav, text="识别设置", command=self._open_global_settings,
+        self.settings_button = ttk.Button(nav, text="设置", command=self._open_global_settings,
                                           style="Settings.Navigation.TButton")
         self.settings_button.grid(row=0, column=8, padx=2)
         nav.place(x=0, y=0, width=self.root.winfo_width())
@@ -344,7 +343,8 @@ class BookmarkWindow:
         self.clear_file_filter_button.grid_remove()
         add_tooltip(self.file_search_entry, "按 PDF 书名筛选，不改变配对和写入勾选。Ctrl+A 全选列表时会清除筛选；全勾选始终包含隐藏项目。")
         add_tooltip(self.file_filter_combo, "筛选仅改变显示；隐藏项目的写入勾选仍然有效。双击状态或右键可查看单本处理详情。")
-        self.file_tree = ttk.Treeview(files, columns=("checked", "name", "state"), show="headings", height=15, selectmode="extended")
+        self.file_tree = ttk.Treeview(files, columns=("checked", "name", "state"), show="headings",
+                                      height=15, selectmode="extended", style="BookTable.Treeview")
         for column, title, width, minimum in (("checked", "写入", 48, 48), ("name", "PDF", 185, 98),
                                               ("state", "状态", 90, 80)):
             anchor = "center" if column == "checked" else "w"
@@ -352,7 +352,13 @@ class BookmarkWindow:
             self.file_tree.column(column, width=width, minwidth=minimum, stretch=column == "name", anchor=anchor)
         ttk.Label(files, textvariable=self.current_file_summary, wraplength=265,
                   style="Muted.TLabel").pack(side="bottom", anchor="w", pady=(5, 0))
-        self._scrollers(files, self.file_tree)
+        self._scrollers(files, self.file_tree, on_scroll=self._schedule_queue_fit)
+        for sequence in ("<Configure>", "<ButtonRelease-1>", "<<ThemeChanged>>"):
+            self.file_tree.bind(sequence, self._schedule_queue_fit, add="+")
+        self._queue_tip = add_tooltip(self.file_tree, "")
+        self.file_tree.bind("<Motion>", self._queue_at_pointer, add="+")
+        for sequence in ("<Leave>", "<MouseWheel>", "<KeyPress>"):
+            self.file_tree.bind(sequence, lambda _e: self._queue_tip.at_cell("", None), add="+")
         self.file_tree.bind("<Button-1>", self._file_click)
         self.file_tree.bind("<space>", self._file_space)
         for sequence in ("<Control-a>", "<Control-A>"):
@@ -385,7 +391,7 @@ class BookmarkWindow:
                     if str(reason.cget("wraplength")) != str(max(80, event.width)) else None)
         ttk.Button(actions, text="定位文件", command=self._locate_manifest_file).pack(side="right")
         self.manifest_tree = ttk.Treeview(self.manifest_page, columns=("name", "effect", "before", "after"),
-                                          show="headings", selectmode="browse")
+                                          show="headings", selectmode="browse", style="BookTable.Treeview")
         for col, label, width in (("name", "PDF", 220), ("effect", "按当前设置", 140),
                                   ("before", "原书签", 65), ("after", "拟写入", 65)):
             self.manifest_tree.heading(col, text=label)
@@ -400,10 +406,10 @@ class BookmarkWindow:
         ttk.Label(bookmarks, text="书签目录", style="PaperHeading.TLabel").pack(anchor="w", pady=(0, 5))
         self.bookmark_tree = ttk.Treeview(bookmarks, columns=("printed", "pdf"), show="tree headings", selectmode="browse")
         self.bookmark_tree.heading("#0", text="书签", anchor="w")
-        self.bookmark_tree.column("#0", width=127, minwidth=96)
-        for column, label in (("printed", "印刷页"), ("pdf", "PDF 页")):
+        self.bookmark_tree.column("#0", width=127, minwidth=72)
+        for column, label in (("printed", "印刷页"), ("pdf", "PDF页")):
             self.bookmark_tree.heading(column, text=label, anchor="e")
-            self.bookmark_tree.column(column, width=64, minwidth=60, stretch=False, anchor="e")
+            self.bookmark_tree.column(column, width=68, minwidth=60, stretch=False, anchor="e")
         self._scrollers(bookmarks, self.bookmark_tree)
         self.empty_bookmarks = ttk.Label(bookmarks, text="预览后选中一本 PDF 查看书签",
                                          justify="center", wraplength=200, style="Hint.TLabel")
@@ -555,6 +561,7 @@ class BookmarkWindow:
                 refresh_theme_widgets(self.recognition_settings.page)
 
     def _recognition_defaults_changed(self):
+        self.root._reduce_motion = self.recognition_profile.reduce_motion
         self.editor_settings["editor_confirm_multi_delete"] = self.recognition_profile.confirm_multi_delete
         defaults = self.recognition_profile.write_defaults
         if defaults != self._write_defaults():
@@ -946,22 +953,20 @@ class BookmarkWindow:
                 self.root.after_cancel(self._resize_after)
             self._layout_workspace()
             return
-        self._resize_last = time.monotonic()
         self._resize_count += 1
-        if self._resize_after is None:
-            self._resize_after = self.root.after(24, self._queue_resize_layout)
-
-    def _queue_resize_layout(self):
-        # Pending native resize events can overtake a timer. Read the final size
-        # once Tk has dispatched them, before laying out all three layers.
-        self._resize_after = self.root.after_idle(self._flush_resize)
-
-    def _flush_resize(self):
-        remaining = math.ceil((self._resize_last + 0.024 - time.monotonic()) * 1000)
-        if self._resize_count < 3 and remaining > 0:
-            self._resize_after = self.root.after(remaining, self._queue_resize_layout)
-        else:
+        # A busy Tk loop can deliver a stale timer just after a new size.
+        # Restart it on input, but keep painting during a sustained drag.
+        if self._resize_after is not None:
+            self.root.after_cancel(self._resize_after)
+        if self._resize_count >= 3:
             self._layout_workspace()
+        else:
+            # Start the quiet interval after queued input, not before a slow
+            # configure handler that may itself consume the entire interval.
+            self._resize_after = self.root.after_idle(self._arm_resize_timer)
+
+    def _arm_resize_timer(self):
+        self._resize_after = self.root.after(24, self._layout_workspace)
 
     def _layout_workspace(self):
         self._resize_after = None
@@ -1011,12 +1016,16 @@ class BookmarkWindow:
         return entry, button
 
     @staticmethod
-    def _scrollers(parent, widget):
+    def _scrollers(parent, widget, *, on_scroll=None):
         frame = ttk.Frame(parent)
         frame.pack(fill="both", expand=True)
         vertical = ttk.Scrollbar(frame, orient="vertical", command=widget.yview)
         horizontal = ttk.Scrollbar(frame, orient="horizontal", command=widget.xview)
-        widget.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        def scrolled(first, last):
+            vertical.set(first, last)
+            on_scroll()
+
+        widget.configure(yscrollcommand=scrolled if on_scroll else vertical.set, xscrollcommand=horizontal.set)
         widget.grid(in_=frame, row=0, column=0, sticky="nsew")
         # The later-created sibling frame must not cover the scrolled widget.
         widget.tk.call("raise", widget._w)
@@ -1316,6 +1325,7 @@ class BookmarkWindow:
     def current_write_options(self):
         defaults = self._write_defaults()
         return dict(existing=defaults["existing"], backup=defaults["backup"],
+                    bookmark_style=self.recognition_profile.bookmark_style,
                     backup_dir=self.backup_dir.get().strip() or None, clear_jasminum_cache=defaults["clear_cache"])
 
     @staticmethod
@@ -1486,6 +1496,32 @@ class BookmarkWindow:
         self._paint_item(iid)
         self._refresh_empty_states()
 
+    def _schedule_queue_fit(self, _event=None):
+        if not self.closed and self._queue_fit_after is None:
+            self._queue_fit_after = self.root.after(55, self._fit_queue_names)
+
+    def _fit_queue_names(self):
+        self._queue_fit_after = None
+        tree = self.file_tree
+        if self.closed or not self.items or not tree.winfo_ismapped():
+            return
+        font = tkfont.nametofont(ttk.Style(tree).lookup("Treeview", "font"), root=tree)
+        for iid, cell in visible_cells(tree, "name"):
+            name = fit_text(self.items[iid]["pdf_path"].name, font, cell[2] - 10)
+            if tree.set(iid, "name") != name:
+                tree.set(iid, "name", name)
+
+    def _queue_at_pointer(self, event):
+        tree = self.file_tree
+        iid, column = tree.identify_row(event.y), tree.identify_column(event.x)
+        item = self.items.get(iid)
+        box = tree.bbox(iid, column) if item and column in ("#2", "#3") else None
+        if not box:
+            self._queue_tip.at_cell("", None)
+            return
+        text = str(item["pdf_path"]) if column == "#2" else item["state"]
+        self._queue_tip.at_cell(text, box)
+
     def _paint_item(self, iid):
         item = self.items[iid]
         tags = ()
@@ -1493,10 +1529,20 @@ class BookmarkWindow:
             tags = ("file_error",)
         elif item["toc_path"] is None:
             tags = ("pending",)
+        # Keep the full outcome for details, hover and logs, including JSON cleanup.
+        state = item["state"]
+        short = {"缺少目录 JSON": "缺少目录", "已有书签，默认跳过": "将跳过",
+                 "已有书签，已跳过": "已跳过", "需重新预览": "需预览"}.get(state, state)
+        if state.startswith(("已写入，", "已有书签，已跳过，")):
+            short = "已写入" if state.startswith("已写入") else "已跳过"
+            if "有提示" in state:
+                short += " !"
+                tags = ("pending",)
         self.file_tree.item(iid, tags=tags, values=("☑" if item["checked"] else "☐",
-                                                   item["pdf_path"].name, item["state"]))
+                                                   item["pdf_path"].name, short))
         if self._file_filter_after is None:
             self._file_filter_after = self.root.after_idle(self._filter_file_items)
+        self._schedule_queue_fit()
         self._refresh_file_details(iid)
 
     def _file_filter_values(self):
@@ -1854,7 +1900,7 @@ class BookmarkWindow:
         self.bookmark_rows = {}
         self.image_canvas.delete("all")
         self._render_photo = self._displayed_page = None
-        self.page_status.set("点击书签查看目标页面（只读）")
+        self.page_status.set("只读预览")
         self._page_status_tip.text = self.page_status.get()
         self._refresh_empty_states()
 
@@ -1973,7 +2019,8 @@ class BookmarkWindow:
             return
         pdf, page = self._preview_target
         self._preview_key = self._preview_request_key(pdf)
-        self.page_status.set(f"PDF 第 {page} 页 · 正在生成只读预览…")
+        self.page_status.set(f"第 {page} 页 · 加载中")
+        self._page_status_tip.text = self.page_status.get()
         width = self._preview_key[1] if self._preview_key else max(300, min(800, self.image_canvas.winfo_width() - 16))
         self._render_future = self.executor.submit(
             self._render_worker, self._render_token, pdf, page, width, self._preview_scale)
@@ -2051,6 +2098,10 @@ class BookmarkWindow:
         if label_count:
             prompt = f"其中 {label_count} 本将按目录 JSON 设置阅读器页标。\n" + prompt
         plans = [(iid, item["plan"]) for iid, item in selected]
+        if self.recognition_profile.bookmark_style != "preserve":
+            from recognition_settings import STYLES, label_for
+            options["bookmark_style"] = self.recognition_profile.bookmark_style
+            prompt = f"书签样式 · {label_for(STYLES, options['bookmark_style'])}\n" + prompt
         if not messagebox.askyesno("确认写入勾选的 PDF", prompt, parent=self.root):
             return
         current = self._checked_items()
@@ -2166,8 +2217,8 @@ class BookmarkWindow:
                         continue
                     if error:
                         self._preview_key = None
-                        self.page_status.set(f"无法显示目标页：{error}")
-                        self._page_status_tip.text = f"{pdf}\n{self.page_status.get()}"
+                        self.page_status.set("预览失败")
+                        self._page_status_tip.text = f"{pdf}\n无法显示目标页：{error}"
                         self._append(f"页面预览失败 {pdf}：{error}")
                     else:
                         self.image_canvas.delete("all")
@@ -2179,7 +2230,7 @@ class BookmarkWindow:
                             restore_preview_anchor(self.image_canvas, self._render_photo, self._preview_position)
                             self._preview_position = None
                         self._displayed_page = page
-                        self.page_status.set(f"PDF 第 {page} 页（只读）")
+                        self.page_status.set(f"第 {page} 页 · 只读")
                         self._page_status_tip.text = f"{pdf}\n{self.page_status.get()}"
                 elif kind == "write_item":
                     iid, state = payload
@@ -2293,6 +2344,9 @@ class BookmarkWindow:
         if self._file_filter_after is not None:
             self.root.after_cancel(self._file_filter_after)
             self._file_filter_after = None
+        if self._queue_fit_after is not None:
+            self.root.after_cancel(self._queue_fit_after)
+            self._queue_fit_after = None
         if self.updates is not None:
             self.updates.close()
         self._render_token += 1

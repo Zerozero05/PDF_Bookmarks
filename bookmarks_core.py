@@ -26,6 +26,7 @@ class Plan:
     existing: list[list]
     source_sha256: str
     page_labels: dict | None = None
+    original_points: tuple = ()
 
 
 def _sha256(path: Path, length: int | None = None) -> str:
@@ -128,7 +129,7 @@ def _outline_rows(root, page_count):
         for index, node in enumerate(nodes, 1):
             location = f"{label}[{index}]"
             fields = {"title", "page", "pdf_page", "children"}
-            _keys(node, fields | {"target_point", "printed_page"} if version == 2 else fields, location)
+            _keys(node, fields | {"target_point", "printed_page", "reset_point"} if version == 2 else fields, location)
             title = node.get("title")
             if not isinstance(title, str) or not title.strip() or "\x00" in title:
                 raise BookmarkError(f"{location}.title 必须是非空文本且不能包含空字符。")
@@ -144,6 +145,10 @@ def _outline_rows(root, page_count):
                 if "pdf_page" not in node:
                     raise BookmarkError(f"{location}.printed_page 仅随直接 PDF 页保存。")
                 preview[-1]["printed_page"] = _integer(node["printed_page"], f"{location}.printed_page", True)
+            if "reset_point" in node:
+                if node["reset_point"] is not True or "target_point" in node:
+                    raise BookmarkError(f"{location}.reset_point 仅允许 true，不能与页内坐标同时使用。")
+                preview[-1]["reset_point"] = True
             if "target_point" in node:
                 preview[-1]["target_point"] = target_point(node["target_point"])
             if "children" in node:
@@ -196,13 +201,16 @@ def inspect_pdf(pdf_path, toc_path, *, outline=None) -> Plan:
             _check_document(document)
             page_count = document.page_count
             existing = document.get_toc()
+            from bookmark_destinations import existing_point
+            points = tuple(existing_point(document, ref, row[2]) if 1 <= row[2] <= page_count else None
+                           for ref, row in zip(document.get_outline_xrefs(), existing))
             if outline is None and toc_path is None:
                 raise BookmarkError("请选择目录 JSON 或载入已校对的目录。")
             rows, preview, labels = (_read_toc(toc_path, page_count) if outline is None
                                      else _outline_rows(outline, page_count))
         if _sha256(pdf_path) != original_hash:
             raise BookmarkError("预览期间 PDF 已被其他程序修改，请重新预览。")
-        return Plan(pdf_path, toc_path, page_count, rows, preview, existing, original_hash, labels)
+        return Plan(pdf_path, toc_path, page_count, rows, preview, existing, original_hash, labels, points)
     except BookmarkError:
         raise
     except Exception as error:
@@ -257,7 +265,8 @@ def _clear_jasminum_cache(plan: Plan) -> dict:
 
 
 def write_plan(plan: Plan, existing: str = "skip", *, backup: bool = True,
-               backup_dir=None, clear_jasminum_cache: bool = False, track_pdf_revision: bool = False) -> dict:
+               backup_dir=None, clear_jasminum_cache: bool = False, track_pdf_revision: bool = False,
+               bookmark_style: str = "preserve") -> dict:
     """Write a validated plan with optional backup and post-success cache removal.
 
     Only ``existing='replace'`` permits replacing the complete existing outline.
@@ -302,11 +311,16 @@ def write_plan(plan: Plan, existing: str = "skip", *, backup: bool = True,
         with pymupdf.open(str(temporary)) as document:
             _check_document(document)
             from bookmark_destinations import apply_extras, verify_extras
-            document.set_toc(plan.rows)
-            apply_extras(document, plan.preview, plan.page_labels)
+            from bookmark_destinations import update_outline, verify_preserved
+            preserved, changed = update_outline(document, plan)
+            if bookmark_style != "preserve":
+                from bookmark_destinations import style_chapters
+                style_chapters(document, plan, preserved, bookmark_style)
+            apply_extras(document, changed, plan.page_labels)
             document.save(str(temporary), incremental=True, encryption=pymupdf.PDF_ENCRYPT_KEEP, no_new_id=True)
         with pymupdf.open(str(temporary)) as verified:
-            verify_extras(verified, plan.preview, plan.page_labels)
+            verify_extras(verified, changed, plan.page_labels)
+            verify_preserved(verified, preserved)
             if (verified.is_repaired or verified.page_count != plan.page_count
                     or verified.get_toc() != plan.rows
                     or [page.xref for page in verified] != page_xrefs

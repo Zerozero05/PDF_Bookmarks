@@ -55,6 +55,10 @@ def review_hints(draft, numbering_style=None):
     for issue in diagnose_draft(draft, numbering_style=numbering_style, require_confirmation=False):
         if issue.index is not None:
             hints[issue.index].append(issue.message)
+            if issue.code == "number_gap" and issue.related_index is not None:
+                previous = draft.entries[issue.related_index]
+                if previous.source_page and previous.source_page != draft.entries[issue.index].source_page:
+                    hints[issue.related_index].append("下一个同级编号跳号，核对本页末尾是否有清晰可见的遗漏标题。")
     return hints
 
 
@@ -206,6 +210,9 @@ def locate_targets(draft, doc, original, cancel):
             draft.preserve_printed_pages |= body.preserve_printed_pages
             draft.notes.extend(body.notes)
     _locate_chapter_openings(draft, doc, cancel)
+    # Model boxes identify the printed row, never a page number to trust blindly.
+    from outline_evidence import fill_from_links
+    fill_from_links(doc, draft, cancel)
     excluded = False
     for entry in draft.entries:
         if entry.pdf_page in directory:

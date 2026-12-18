@@ -49,6 +49,7 @@ class RecognitionPanel(ttk.Frame):
         self.on_close, self.on_manual = on_close, on_manual
         self.adopted = set() if adopted is None else adopted
         self._displayed_rows = {}
+        self.accept_field = None
         self._list_open = False
         self._whole_document = whole_document
         self._last_displayed = None
@@ -121,8 +122,43 @@ class RecognitionPanel(ttk.Frame):
             self.tree.bind("<Control-a>", self._select_changes)
         self.bind("<Escape>", self.close)
         self.tree.bind("<Escape>", self.close)
+        self.detail.bind("<Button-3>", self._field_menu)
+        self.detail.bind("<Shift-F10>", self._field_menu)
+        add_tooltip(self.detail, "右键可单独采纳标题、层级或页码。")
         self._show_diff(diff, select_first=True)
         self.focus_review()
+
+    def _field_menu(self, event):
+        records = self.records()
+        if len(records) != 1 or not self.accept_field:
+            return
+        record = records[0]
+        if record.kind != "change" or record.parent_id or not record.before:
+            return
+        old, new = record.before, record.after
+        def accept(field):
+            if self.records() != [record]:
+                return
+            try:
+                if self.accept_field(record, field):
+                    self.refresh_comparison()
+            except (BookmarkError, OSError, ValueError) as error:
+                self.status.set(str(error))
+        if hasattr(self, "_field_popup"):
+            self._field_popup.destroy()
+        menu = self._field_popup = tk.Menu(self, tearoff=False)
+        for field, caption, changed in (
+                ("title", "只采纳标题", old.title != new.title),
+                ("level", "只采纳层级", old.level != new.level),
+                ("page", "只采纳页码", (old.printed_page, old.pdf_page) != (new.printed_page, new.pdf_page))):
+            if changed:
+                menu.add_command(label=caption, command=lambda f=field: accept(f))
+        try:
+            if menu.index("end") is not None:
+                menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+        return "break"
 
     def focus_review(self):
         if self._list_open and self._displayed_rows:

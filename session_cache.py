@@ -58,6 +58,7 @@ class SessionCache:
         self.used_bytes = 0
         self.hits = self.misses = self.evictions = 0
         self._items = OrderedDict()
+        self._last_document = None
         self._lock = RLock()
 
     def __len__(self):
@@ -73,7 +74,9 @@ class SessionCache:
         self.used_bytes -= size
 
     def _current_document(self, document):
-        if document is not None:
+        # Only switching documents or revisions can introduce a different version.
+        if document is not None and document != self._last_document:
+            self._last_document = document
             for key in list(self._items):
                 old = key[2]
                 if old is not None and old[0] == document[0] and old != document:
@@ -88,7 +91,8 @@ class SessionCache:
                 return None
             self.hits += 1
             self._items.move_to_end(identity)
-            return deepcopy(self._items[identity][0])
+            value = self._items[identity][0]
+            return value if isinstance(value, bytes) else deepcopy(value)
 
     def put(self, namespace, key, value, *, document=None):
         with self._lock:
@@ -101,8 +105,11 @@ class SessionCache:
                 self._remove(identity)
             if value is None or size > self.max_bytes:
                 return False
-            copied = deepcopy(value)
-            size = _size(identity) + _size(copied) + 128
+            if isinstance(value, bytes):
+                copied = value
+            else:
+                copied = deepcopy(value)
+                size = _size(identity) + _size(copied) + 128
             if size > self.max_bytes:
                 return False
             while self._items and self.used_bytes + size > self.max_bytes:
@@ -115,6 +122,7 @@ class SessionCache:
     def invalidate(self, document=None, namespace=None):
         """Discard a namespace, all versions of a document path, or all data."""
         with self._lock:
+            self._last_document = None
             for key in list(self._items):
                 if (namespace is None or key[0] == namespace) and (
                         document is None or key[2] is not None and key[2][0] == document[0]):

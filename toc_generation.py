@@ -35,6 +35,7 @@ class DraftEntry:
     source_page: int | None = None
     source_rect: tuple[float, float, float, float] | None = None
     target_point: tuple[float, float] | None = None
+    reset_point: bool = False
 
 
 @dataclass
@@ -70,7 +71,7 @@ _CHAPTER = re.compile(r"^(?:第\s*[\d一二三四五六七八九十百零〇]+\s
 _FRONT = re.compile(r"^(?:前言|序言|自序|序|致谢|出版说明|preface|foreword|acknowledg)", re.I)
 _ROOT = re.compile(r"^(?:附录|参考文献|索引|习题解答|appendix|references|bibliography|index|(?:外国)?(?:数学家)?译名对照表$|关键词索引$|(?:部分)?习题答案(?:和提示)?$|(?:《[^》]+》)?(?:已出版书目|出版书目)$)", re.I)
 _LEVEL_ROOT = re.compile(r"^(?:符号表|注释|prologue\b|notes\s+and\s+comments|list\s+of\s+(?:special\s+)?symbols)", re.I)
-_PAGE = re.compile(r"^(.*?)(?:\s|[.．·…⋯_—-])+(\d{1,5}|[ivxlcdmIVXLCDM]{1,10})\s*$")
+_PAGE = re.compile(r"^(.*?)(?:\s|[.．·…⋯_—-])+([A-Za-z]-\d{1,5}|\d{1,5}|[ivxlcdmIVXLCDM]{1,10})\s*$")
 _NUM = re.compile(r"^[\s\-—–·.]*([0-9]{1,5})[\s\-—–·.]*$")
 _BARE_SECTION = re.compile(r"[§S]?\s*\d+(?:\s*[.．]\s*\d+)+\s*[.．]?", re.I)
 _OCR = None
@@ -226,8 +227,12 @@ def _output_node(entry, previous, page_count, mapping, keep_printed, require_con
         if printed is not None and keep_printed:
             node["printed_page"] = printed
     if entry.target_point is not None:
+        if entry.reset_point:
+            raise BookmarkError("整页定位与页内落点不能同时使用。")
         from bookmark_destinations import target_point
         node["target_point"] = list(target_point(entry.target_point))
+    elif entry.reset_point:
+        node["reset_point"] = True
     if require_confirmation and entry.confirmed is not True:
         raise BookmarkError("尚未确认，请核对后按 Enter。")
     return node
@@ -240,7 +245,7 @@ def to_toc(draft, *, require_confirmation=True):
     mapping = _mapping(draft.mapping, draft.page_count) if draft.mapping is not None else None
     roots, parents = [], []
     previous = 0
-    extended = draft.page_labels is not None or any(e.target_point is not None for e in draft.entries)
+    extended = draft.page_labels is not None or any(e.target_point is not None or e.reset_point for e in draft.entries)
     keep_printed = extended or draft.preserve_printed_pages
     for index, entry in enumerate(draft.entries):
         try:
@@ -312,7 +317,8 @@ def load_draft(pdf_path, toc_path, *, trust_imported=True):
     with Path(toc_path).open(encoding="utf-8-sig") as stream:
         data = json.load(stream)
     entries = [DraftEntry(row["level"], row["title"], row["printed_page"], row["pdf_page"], "已导入", "来自已校验的 JSON。", trust_imported,
-                          target_point=row.get("target_point")) for row in plan.preview]
+                          target_point=row.get("target_point"), reset_point=row.get("reset_point", False))
+               for row in plan.preview]
     return Draft(plan.pdf_path, plan.page_count, entries, [], data.get("mapping"), "导入 JSON", [], page_labels=plan.page_labels,
                  preserve_printed_pages=data.get("version") == 2)
 
@@ -1534,8 +1540,10 @@ def generate_toc(pdf_path, *, toc_start=None, toc_end=None, offset=None, prefer_
             raise BookmarkError("指定页未识别出标题和页码，请检查目录页范围或使用手工编辑。")
         entries = [DraftEntry(1, "目录", None, first, "高", "目录起始 PDF 页。")]
         seen, notes = set(), ["可抽查标题和目标页，或用「筛查疑点」找出需要细看的条目。"]
+        named_labels = _unique_folios(doc, {raw for _, printed, _, raw in parts
+                                             if not printed and raw and not raw.isdecimal()}, toc_pages, cancel)
         for (title, printed, score, page_text), (level, hierarchy_note), (number, source_rect) in zip(parts, _hierarchy(parts, layout), locations):
-            key = (title, printed)
+            key = (title, printed if printed is not None else page_text)
             if key in seen:
                 continue
             seen.add(key)
@@ -1544,10 +1552,14 @@ def generate_toc(pdf_path, *, toc_start=None, toc_end=None, offset=None, prefer_
                 entry.source_page, entry.source_rect = number, source_rect
             if hierarchy_note:
                 entry.note += " " + hierarchy_note
-            if printed is None:
+            label_page = named_labels.get(page_text)
+            if label_page:
+                entry.pdf_page = label_page
+                entry.note += f" 由 PDF 唯一页标 {page_text} 定位。"
+            elif printed is None:
                 entry.note += (f" 非阿拉伯或无效印刷页码 {page_text!r}，请指定实际 PDF 页。" if page_text
                                else " 原目录未读出印刷页，请核对目标页。")
-            if _FRONT.match(title):
+            if _FRONT.match(title) and not label_page:
                 entry.printed_page = None
                 entry.note += f" 前置部分的 {page_text} 可能另起页码，不套用正文偏移。"
                 target = next((number for number in range(1, first) if any(_normal(line.text) == _normal(title) for line in read(number, directory=False)[0])), None)
@@ -1563,6 +1575,9 @@ def generate_toc(pdf_path, *, toc_start=None, toc_end=None, offset=None, prefer_
                 require_sample=quick_open, cancel=cancel):
             draft.method = " + ".join(sorted(methods))
         _locate_chapter_openings(draft, doc, cancel)
+        if offset is None:
+            from outline_evidence import fill_from_links
+            fill_from_links(doc, draft, cancel)
         return _format_generated_titles(draft)
 
 
@@ -1574,6 +1589,20 @@ def apply_generated_mapping(draft, mapping):
         if entry.printed_page is not None:
             entry.confidence = confidence if entry.pdf_page is not None else "待确认"
             entry.note = note + " " + entry.note
+
+
+def _unique_folios(doc, wanted, directory, cancel):
+    """Only use explicit, unique labels. Do not extrapolate across numbering restarts."""
+    if not wanted or not doc.get_page_labels():
+        return {}
+    found = {}
+    for page in doc:
+        _cancelled(cancel)
+        label = page.get_label()
+        if label in wanted:
+            n = page.number + 1
+            found[label] = None if label in found or n in directory else n
+    return found
 
 
 def _resolve_page_labels(draft, doc, *, anchors=(), cancel=None, recover=True):
@@ -1719,6 +1748,16 @@ def resolve_missing_targets(draft, *, cancel=None, progress=None):
             if candidate.pdf_page is not None and candidate.pdf_page not in directory:
                 entry.pdf_page, entry.target_point = candidate.pdf_page, None
                 entry.note, entry.confidence = candidate.note, candidate.confidence
+        # Front matter may have neither an Arabic folio nor a usable page label.
+        # Reuse only unambiguous internal links for still unresolved rows.
+        from outline_evidence import linked_targets
+        missing = [e for e in repaired.entries if not e.confirmed and not e.reset_point
+                   and not (e.pdf_page and 1 <= e.pdf_page <= repaired.page_count)]
+        for i, number in linked_targets(doc, missing, cancel):
+            if number not in directory:
+                entry = missing[i]
+                entry.pdf_page, entry.target_point = number, None
+                entry.note = "已按原目录内部链接补全目标页，请抽查。"
         _locate_chapter_openings(repaired, doc, cancel)
     if pdf_identity(draft.pdf_path) != identity:
         raise BookmarkError("核对期间 PDF 已变化，请重新载入。")

@@ -29,6 +29,19 @@ class RecognitionSettingsTests(unittest.TestCase):
         profile.vault = self.vault
         return profile
 
+    def test_workspace_defaults_are_local_and_do_not_enable_ai(self):
+        self.assertFalse(self.profile.auto_body)
+        self.assertEqual(self.profile.bookmark_style, "preserve")
+        self.profile.save("auto", "chapter_section", auto_body=True, reduce_motion=True,
+                          default_view="tree", bookmark_style="blue")
+        p = self.reopen()
+        self.assertEqual((p.auto_body, p.reduce_motion, p.default_view, p.bookmark_style),
+                         (True, True, "tree", "blue"))
+        self.vault.write.assert_not_called()
+        with self.assertRaises(ValueError):
+            p.save("auto", "chapter_section", bookmark_style="unknown")
+        self.assertEqual(self.reopen().bookmark_style, "blue")
+
     def test_session_only_survives_rule_changes_and_expires_on_restart(self):
         self.profile.save("double", "section", (self.address, "vision", "example-key", False))
         self.profile.save("single", "preserve")

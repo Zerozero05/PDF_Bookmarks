@@ -384,6 +384,9 @@ class EditorDocumentAiTests(unittest.TestCase):
             editor.delete_entry()
             self.assertIs(editor._review_windows["recognition"], panel)
             self.assertTrue(panel.diff.matches_draft(editor.draft))
+            self.assertEqual(panel.tree.get_children(), ())
+            editor.toggle_deleted_candidates()
+            self.assertTrue(panel.diff.records[0].protected)
             self.assertEqual(panel.tree.get_children(), ("0",))
             self.assertEqual(panel.tree.item("0", "values"), ("新增", "Preface"))
             self.assertEqual(editor.draft.source_titles, ["Chapter 1 Examples", "1.2. A section"])
@@ -401,7 +404,11 @@ class EditorDocumentAiTests(unittest.TestCase):
             self.assertEqual(worker.call_count, 1)
             received = worker.call_args.kwargs["current_draft"]
             self.assertEqual(received.source_titles, part.source_titles[1:])
+            self.assertEqual(editor._review_windows["recognition"].tree.get_children(), ())
+            editor.toggle_deleted_candidates()
+            self.assertTrue(editor._review_windows["recognition"].diff.records[0].protected)
             self.assertEqual(editor._review_windows["recognition"].tree.get_children(), ("0",))
+            self.assertEqual(worker.call_count, 1)
             self.assertEqual([entry.pdf_page for entry in editor.draft.entries], [3, 4])
             self.assertEqual(self.errors, [])
 

@@ -1,6 +1,7 @@
 """On-demand review windows; all changes require explicit caller transactions."""
 
 from copy import deepcopy
+import sqlite3
 import tkinter as tk
 from tkinter import ttk
 
@@ -104,7 +105,7 @@ class ReviewWindow(tk.Toplevel):
         try:
             if callback(*args) is not False:
                 self.destroy()
-        except (BookmarkError, ValueError, OSError) as error:
+        except (BookmarkError, ValueError, OSError, sqlite3.Error) as error:
             self.error(error)
 
 

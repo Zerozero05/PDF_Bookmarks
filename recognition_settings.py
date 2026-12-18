@@ -7,6 +7,7 @@ from config_manager import DEFAULT_CONFIG, save_config, settings_path
 from vision_credentials import WindowsKey
 
 
+STYLES = {"保留原样式": "preserve", "一级加粗": "bold", "一级加粗 · 深蓝": "blue", "一级斜体": "italic"}
 LAYOUTS = {"自动": "auto", "单栏": "single", "双栏": "double"}
 VIEWS = {"详细表格": "table", "目录树": "tree"}
 EXISTING_BOOKMARKS = {"跳过这本 PDF": "skip", "替换已有书签": "replace"}
@@ -21,6 +22,9 @@ def label_for(options, value):
 class RecognitionPreferences:
     def __init__(self, settings, path=None):
         self.path = path
+        self.bookmark_style = settings.get("bookmark_style", "preserve")
+        self.auto_body = settings.get("editor_auto_body", False)
+        self.reduce_motion = settings.get("editor_reduce_motion", False)
         self.layout = settings.get("recognition_layout", "auto")
         self.open_bookmarks = settings.get("recognition_open_bookmarks", True)
         self.prioritize_issues = settings.get("ai_prioritize_issues", True)
@@ -54,10 +58,18 @@ class RecognitionPreferences:
 
     def save(self, layout, numbering, service=None, *, auto_save=None, confirm_multi_delete=None,
              open_bookmarks=None, default_view=None, prioritize_issues=None, require_confirmation=None,
-             write_defaults=None):
+             write_defaults=None, bookmark_style=None, auto_body=None, reduce_motion=None):
         if layout not in LAYOUTS.values() or numbering not in NUMBERING.values():
             raise ValueError("请选择有效的目录栏数和标题编号。")
         updates = {"recognition_layout": layout, "recognition_numbering": numbering}
+        if bookmark_style is not None:
+            if bookmark_style not in STYLES.values():
+                raise ValueError("请选择有效的书签样式。")
+            updates["bookmark_style"] = bookmark_style
+        if auto_body is not None:
+            updates["editor_auto_body"] = auto_body
+        if reduce_motion is not None:
+            updates["editor_reduce_motion"] = reduce_motion
         if default_view is not None:
             if default_view not in VIEWS.values():
                 raise ValueError("请选择有效的目录视图。")
@@ -106,6 +118,9 @@ class RecognitionPreferences:
                 raise
             self.base, self.model, self.session_key, self.remember = service
             self._key_endpoint = endpoint
+        self.bookmark_style = updates.get("bookmark_style", self.bookmark_style)
+        self.auto_body = updates.get("editor_auto_body", self.auto_body)
+        self.reduce_motion = updates.get("editor_reduce_motion", self.reduce_motion)
         self.layout, self.numbering = layout, numbering
         if write_defaults is not None:
             self.write_defaults.update(write_defaults)
@@ -139,18 +154,21 @@ class SettingsPage(ttk.Frame):
         self.body = body = ttk.Frame(self)
         body.place(relx=.5, anchor="n", y=10)
         body.columnconfigure(0, weight=1)
-        ttk.Label(body, text="识别设置", style="SettingsTitle.TLabel").grid(row=0, column=0, sticky="w", padx=(8, 0))
+        ttk.Label(body, text="工作台设置", style="SettingsTitle.TLabel").grid(row=0, column=0, sticky="w", padx=(8, 0))
         self.tabs = ttk.Notebook(body, style="SettingsPanel.TNotebook", padding=0)
         self.tabs.grid(row=1, column=0, sticky="ew", pady=(12, 0))
         rules = ttk.Frame(self.tabs, padding=(20, 16), style="Sheet.TFrame")
         service = ttk.Frame(self.tabs, padding=(20, 16), style="Sheet.TFrame")
         writing = ttk.Frame(self.tabs, padding=(20, 16), style="Sheet.TFrame")
-        self.pages = {"rules": rules, "service": service, "writing": writing}
+        workspace = ttk.Frame(self.tabs, padding=(20, 16), style="Sheet.TFrame")
+        self.pages = {"rules": rules, "service": service, "writing": writing, "workspace": workspace}
         self.tabs.add(service, text="AI 服务")
         self.tabs.add(rules, text="目录规则")
         self.tabs.add(writing, text="书签写入")
+        self.tabs.add(workspace, text="工作台")
         self.labels, self.notes = [], {}
-        for pane, caption in ((service, "连接视觉模型"), (rules, "新书的默认规则"), (writing, "PDF 写入默认值")):
+        for pane, caption in ((service, "连接视觉模型"), (rules, "新书的默认规则"), (writing, "PDF 写入默认值"),
+                              (workspace, "工作台偏好")):
             pane.columnconfigure(1, weight=1)
             ttk.Label(pane, text=caption, style="PaperHeading.TLabel").grid(
                 row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
@@ -163,9 +181,10 @@ class SettingsPage(ttk.Frame):
         for i, (name, variable, options) in enumerate((("目录栏数", self.layout, LAYOUTS),
                                                      ("标题编号", self.numbering, NUMBERING),
                                                      ("默认视图", self.default_view, VIEWS)), 1):
-            field = ttk.Combobox(rules, textvariable=variable, values=list(options), state="readonly",
+            pane = workspace if variable is self.default_view else rules
+            field = ttk.Combobox(pane, textvariable=variable, values=list(options), state="readonly",
                                  width=20, style="Sheet.TCombobox")
-            self._field(rules, i, name, field)
+            self._field(pane, 1 if pane is workspace else i, name, field)
         self.auto_save = tk.BooleanVar(self, profile.auto_save)
         self.confirm_multi_delete = tk.BooleanVar(self, profile.confirm_multi_delete)
         self.require_confirmation = tk.BooleanVar(self, profile.require_confirmation)
@@ -189,6 +208,16 @@ class SettingsPage(ttk.Frame):
             writing, text="备份原 PDF", variable=self.write_backup, style="Paper.TCheckbutton"))
         self._field(writing, 3, "写入成功后", ttk.Checkbutton(
             writing, text="清理茉莉花缓存（须先退出 Zotero）", variable=self.write_cache, style="Paper.TCheckbutton"))
+        self.bookmark_style = tk.StringVar(self, label_for(STYLES, profile.bookmark_style))
+        self._field(writing, 4, "书签样式", ttk.Combobox(
+            writing, textvariable=self.bookmark_style, values=list(STYLES), state="readonly",
+            width=18, style="Sheet.TCombobox"))
+        self.auto_body = tk.BooleanVar(self, profile.auto_body)
+        self.reduce_motion = tk.BooleanVar(self, profile.reduce_motion)
+        ttk.Checkbutton(workspace, text="未找到目录页时尝试提取正文标题", variable=self.auto_body,
+                        style="Paper.TCheckbutton").grid(row=2, column=1, sticky="w", pady=3)
+        ttk.Checkbutton(workspace, text="减少界面动画", variable=self.reduce_motion,
+                        style="Paper.TCheckbutton").grid(row=3, column=1, sticky="w", pady=3)
         self._settings_error = ""
         self.status = tk.StringVar(self)
         try:
@@ -239,7 +268,8 @@ class SettingsPage(ttk.Frame):
         for pane, row, note in (
                 (service, 9, "填好地址和密钥后自动获取模型，也可手动输入。勾选记住后，密钥保存在 Windows 凭据管理器。"),
                 (rules, 4, "新书使用这些默认值。可在「文件与识别」调整本书规则，恢复草稿时沿用草稿设置。"),
-                (writing, 4, "单本和批量共用。单本可在「写入详情」临时调整。")):
+                (workspace, 4, "从正文提取仅使用本机文字层，长书可能需要较长时间。可随时取消。"),
+                (writing, 5, "样式适用于单本和批量写入。一级样式仅调整章标题，保留其余书签的样式。")):
             label = ttk.Label(pane, text=note, style="PaperDetail.TLabel", justify="left", wraplength=480)
             label.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(10, 0))
             self.notes[pane] = label
@@ -569,7 +599,8 @@ class SettingsPage(ttk.Frame):
                               require_confirmation=self.require_confirmation.get(),
                               open_bookmarks=self.open_bookmarks.get(), default_view=VIEWS[self.default_view.get()],
                               prioritize_issues=self.prioritize_issues.get(),
-                              write_defaults=write_defaults)
+                              bookmark_style=STYLES[self.bookmark_style.get()], auto_body=self.auto_body.get(),
+                              reduce_motion=self.reduce_motion.get(), write_defaults=write_defaults)
         except (ValueError, OSError) as error:
             self._settings_error = str(error)
             self.status.set(str(error))
@@ -608,6 +639,7 @@ class SettingsPage(ttk.Frame):
         self.layout = self.numbering = self.base = self.model = self.key = self.remember = self.status = None
         self.auto_save = self.confirm_multi_delete = self.require_confirmation = None
         self.open_bookmarks = self.default_view = self.prioritize_issues = None
+        self.bookmark_style = self.auto_body = self.reduce_motion = None
         self.existing_policy = self.write_backup = self.write_cache = None
 
 
@@ -627,7 +659,7 @@ class SettingsHost:
             self.page = SettingsPage(self.parent, self.profile, self.finish, section=section,
                                      continuing=resume is not None)
             if self.notebook:
-                self.notebook.add(self.page, text="识别设置")
+                self.notebook.add(self.page, text="工作台设置")
             else:
                 self.page.place(relwidth=1, relheight=1)
         self.page.continuing = resume is not None

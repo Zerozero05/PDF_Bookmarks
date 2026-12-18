@@ -405,6 +405,16 @@ class WorkspaceTabTests(unittest.TestCase):
             self.root.unbind("<Configure>", drag_binding)
             self.main.workspace_tabs.unbind("<Configure>", binding)
 
+    def test_width_drag_still_coalesces_when_configure_exceeds_the_timer_interval(self):
+        def busy_paint(event):
+            if event.widget is self.root and 1120 <= event.width <= 1320:
+                time.sleep(.033)
+        binding = self.root.bind("<Configure>", busy_paint, add="+")
+        try:
+            self.test_width_drag_coalesces_layout_without_changing_preview_or_edits()
+        finally:
+            self.root.unbind("<Configure>", binding)
+
     def test_close_cancels_pending_window_layout(self):
         self.root.deiconify()
         self.editor()
@@ -595,6 +605,7 @@ class WorkspaceTabTests(unittest.TestCase):
         self.assertIn("原有章节", old)
         self.assertIn("PDF 第 3 页", new)
         self.assertIn("新章节", new)
+        self.assertIn("变化 1 处", sheet.summary.cget("text"))
         self.assertTrue(sheet.confirm_button.instate(["disabled"]))
         sheet.replace_toggle.invoke()
         self.main._show_recognition_settings("writing")
@@ -611,6 +622,7 @@ class WorkspaceTabTests(unittest.TestCase):
         self.assertTrue(sheet.replace.get())
         self.assertTrue(sheet.cache.get())
         self.assertFalse(sheet.backup.get())
+        self.assertIn("将覆盖原书签，不备份", sheet.summary.cget("text"))
         self.assertEqual(self.main.current_write_options()["existing"], "skip")
         self.assertEqual(pdf.read_bytes(), original)
         self.assertTrue(cache.exists())
@@ -1127,6 +1139,72 @@ class WorkspaceTabTests(unittest.TestCase):
         self.assertEqual(Path(editor.pdf.get()), self.pdf)
         self.assertIsNone(editor.draft)
 
+    def test_book_status_layout_preserves_selection_and_keeps_a_failed_write_visible(self):
+        self.root.geometry("1100x800")
+        self.root.deiconify()
+        shelf = self.main.book_workspace
+        shelf.show()
+        shelf.dock._set_width(170)
+        other = self.folder / "数学_1994_分岔.pdf"
+        other.write_bytes(self.pdf.read_bytes())
+        self.assertTrue(shelf.add_paths([self.pdf, other]))
+        a, b = map(shelf.book_id, (self.pdf, other))
+        ids = (str(a), str(b))
+        shelf.tree.selection_set(ids)
+        shelf.set_current_book(a)
+        shelf.review_progress(a, "已校对")
+        shelf.mark(self.pdf, "writing", "写入失败", book_id=a)
+        self.spin(lambda: shelf._compact_list and shelf.tree.set(str(a), "state") == "写入失败")
+        for theme in ("light", "dark", "eye_care"):
+            self.main.theme.set(theme)
+            self.main._set_theme()
+            self.root.update()
+            self.assertEqual(shelf.tree.selection(), ids)
+            self.assertIn("active_book", shelf.tree.item(str(a), "tags"))
+            self.assertIn("book_error", shelf.tree.item(str(a), "tags"))
+            self.assertIn("book_neutral", shelf.tree.item(str(b), "tags"))
+            self.assertEqual(shelf._selection_action.cget("text"), "开始所选")
+            self.spin(lambda: shelf.tree.item(str(b), "text") == "分岔")
+            self.assertEqual(shelf.tree.set(str(b), "state"), "已登记")
+            for iid in ids:
+                title = shelf.tree.bbox(iid, "#0")
+                state = shelf.tree.bbox(iid, "state")
+                self.assertEqual(title[1::2], state[1::2])
+                self.assertLessEqual(title[0] + title[2], state[0])
+                self.assertLessEqual(state[0] + state[2], shelf.tree.winfo_width())
+                font = shelf._current_font if iid == str(a) else shelf._book_font
+                text = shelf.tree.item(iid, "text")
+                self.assertNotIn("\n", text)
+                self.assertLessEqual(font.measure(text), title[2] - 8)
+                self.assertLessEqual(font.measure(shelf.tree.set(iid, "state")) + shelf._icon_width, state[2] - 8)
+        shelf._focus_search()
+        shelf._shelf_scope.set("失败")
+        shelf._apply_search()
+        self.assertEqual(shelf.tree.get_children(), (str(a),))
+        self.assertEqual(shelf.tree.selection(), (str(a),))
+        with shelf.db as db:
+            db.execute("UPDATE books SET status='已中断，可重试' WHERE id=?", (b,))
+        shelf.refresh()
+        self.assertEqual(shelf.tree.get_children(), ids)
+        self.assertEqual(shelf.tree.set(str(b), "state"), "已中断")
+        self.assertIn("book_error", shelf.tree.item(str(b), "tags"))
+        self.assertEqual(shelf.tree.selection(), (str(a),))
+
+    def test_book_status_filter_cannot_clear_hidden_books(self):
+        self.root.deiconify()
+        shelf = self.main.book_workspace
+        shelf.show()
+        self.assertTrue(shelf.add_paths([self.pdf]))
+        shelf._focus_search()
+        shelf._shelf_scope.set("失败")
+        shelf._apply_search()
+        self.assertFalse(shelf.tree.get_children())
+        shelf._update_menu()
+        self.assertEqual(shelf.manage_menu.entrycget("清空列表", "state"), "disabled")
+        shelf.remove(True)
+        shelf._close_search()
+        self.assertIn(str(shelf.book_id(self.pdf)), shelf.tree.get_children())
+
     def test_shelf_search_scopes_selection_and_restores_hidden_books(self):
         self.root.deiconify()
         shelf = self.main.book_workspace
@@ -1171,9 +1249,25 @@ class WorkspaceTabTests(unittest.TestCase):
         book_id = shelf.book_id(pdf)
         shelf.set_current_book(book_id)
         iid = str(book_id)
-        self.spin(lambda: shelf._compact_list and shelf.tree.set(iid, "compact").startswith("▸ Methods"))
-        title = shelf.tree.set(iid, "compact").splitlines()[0]
-        self.assertLessEqual(shelf._book_font.measure(title), shelf.tree.bbox(iid, "compact")[2] - 8)
+        self.spin(lambda: shelf._compact_list and shelf.tree.item(iid, "text").endswith("…"))
+        title = shelf.tree.item(iid, "text")
+        self.assertTrue(title.startswith("M"))
+        self.assertTrue("Methods of bifurcation theory".startswith(title[:-1]))
+        marker = shelf._current_marker
+        self.spin(marker.winfo_ismapped)
+        self.assertEqual(marker.cget("text"), "▸")
+        self.assertLessEqual(marker.winfo_rootx() + marker.winfo_width(), shelf.tree.winfo_rootx())
+        self.assertEqual(marker.winfo_rooty(), shelf.tree.winfo_rooty() + shelf.tree.bbox(iid, "#0")[1])
+        width = shelf.tree.bbox(iid, "#0")[2] - 8
+        self.assertLessEqual(shelf._current_font.measure(title), width)
+        if shelf._current_font.measure("Methods…") <= width:
+            self.assertTrue(title.startswith("Methods"))
+        self.assertEqual(shelf.tree.set(iid, "name"), pdf.name)
+        shelf.dock._set_width(0)
+        self.spin(lambda: shelf.tree.bbox(iid, "#0")[2] > width + 8 and
+                  shelf.tree.item(iid, "text").startswith("Methods"))
+        self.assertNotIn("Chow", shelf.tree.item(iid, "text"))
+        self.assertGreaterEqual(shelf.dock.host.winfo_width(), 830)
         shelf._focus_search()
         shelf.search_text.set("Hale 1982")
         self.spin(lambda: shelf.tree.get_children() == (iid,))
@@ -1195,11 +1289,11 @@ class WorkspaceTabTests(unittest.TestCase):
         pdf.write_bytes(self.pdf.read_bytes())
         self.assertTrue(shelf.add_paths([pdf]))
         iid = str(shelf.book_id(pdf))
-        self.spin(lambda: shelf._compact_list and "…" in shelf.tree.set(iid, "compact"))
-        shown, status = shelf.tree.set(iid, "compact").splitlines()
+        self.spin(lambda: shelf._compact_list and "…" in shelf.tree.item(iid, "text"))
+        shown = shelf.tree.item(iid, "text")
         self.assertTrue(shown.endswith("…"))
-        self.assertEqual(status, shelf.tree.set(iid, "state"))
-        self.assertLessEqual(shelf._book_font.measure(shown), shelf.tree.bbox(iid, "compact")[2] - 8)
+        self.assertEqual(shelf.tree.set(iid, "state"), "已登记")
+        self.assertLessEqual(shelf._book_font.measure(shown), shelf.tree.bbox(iid, "#0")[2] - 8)
         shelf._focus_search()
         shelf.search_text.set("第十二章")
         self.spin(lambda: shelf.tree.get_children() == (iid,))
@@ -1210,12 +1304,87 @@ class WorkspaceTabTests(unittest.TestCase):
             path.write_bytes(pdf.read_bytes())
         self.assertTrue(shelf.add_paths(extra))
         last = str(shelf.book_id(extra[-1]))
+        shelf.set_current_book(int(iid))
+        shelf.tree.see(iid)
+        self.spin(shelf._current_marker.winfo_ismapped)
         shelf.tree.see(last)
-        self.spin(lambda: "…" in shelf.tree.set(last, "compact"))
+        self.spin(lambda: "…" in shelf.tree.item(last, "text"))
+        self.spin(lambda: not shelf._current_marker.winfo_ismapped())
         self.assertGreater(shelf.tree.yview()[0], 0)
         shelf.dock._set_width(560)
         shelf.tree.see(iid)
-        self.spin(lambda: not shelf._compact_list and shelf.tree.set(iid, "name") == pdf.name)
+        self.spin(lambda: not shelf._compact_list and shelf.tree.item(iid, "text") == pdf.name)
+        self.spin(shelf._current_marker.winfo_ismapped)
+        shelf._focus_search()
+        shelf.search_text.set("第00卷")
+        self.spin(lambda: len(shelf.tree.get_children()) == 1 and not shelf._current_marker.winfo_ismapped())
+        self.assertNotIn(iid, shelf.tree.get_children())
+        shelf._close_search()
+        self.spin(shelf._current_marker.winfo_ismapped)
+
+    def test_narrow_book_list_distinguishes_volumes_and_sizes_the_status(self):
+        self.root.geometry("1100x800")
+        self.root.deiconify()
+        shelf = self.main.book_workspace
+        shelf.show()
+        shelf.dock._set_width(210)
+        files = [self.folder / f"微分方程与动力系统研究生教程第{n}卷.pdf" for n in (11, 12)]
+        for pdf in files:
+            pdf.write_bytes(self.pdf.read_bytes())
+        self.assertTrue(shelf.add_paths(files))
+        one, two = [str(shelf.book_id(path)) for path in files]
+        tree = shelf.tree
+        self.spin(lambda: "…" in tree.item(one, "text") and "…" in tree.item(two, "text"))
+        self.assertIn("11卷", tree.item(one, "text"))
+        self.assertIn("12卷", tree.item(two, "text"))
+        width = tree.column("state", "width")
+        with shelf.db:
+            shelf.db.execute("UPDATE books SET status='任务失败' WHERE id=?", (one,))
+        shelf.refresh()
+        self.spin(lambda: tree.column("state", "width") > width)
+        selection = tree.selection()
+        shelf._hover_book(two)
+        self.assertIn("book_hover", tree.item(two, "tags"))
+        shelf._clear_pointer()
+        self.assertNotIn("book_hover", tree.item(two, "tags"))
+        self.assertEqual(selection, tree.selection())
+        shelf._shelf_scope.set("待校对")
+        shelf._apply_search()
+        self.assertEqual(tree.get_children(), (two,))
+        self.assertEqual(tree.column("state", "width"), width)
+        self.assertEqual(tree.set(two, "name"), files[1].name)
+
+    def test_book_footer_fits_selection_count_and_action_with_large_text(self):
+        self.root.geometry("1200x800")
+        self.root.deiconify()
+        shelf = self.main.book_workspace
+        shelf.show()
+        other = self.folder / "教材2.pdf"
+        other.write_bytes(self.pdf.read_bytes())
+        self.assertTrue(shelf.add_paths([self.pdf, other]))
+        current = shelf.tree.get_children()[1]
+        shelf.set_current_book(int(current))
+        self.root.update()
+        self.main.ui_scale.set(125)
+        marker = shelf._current_marker
+        self.spin(lambda: marker.winfo_ismapped() and marker.winfo_rooty()
+                  == shelf.tree.winfo_rooty() + shelf.tree.bbox(current, "#0")[1])
+        self.assertEqual(marker.winfo_height(), shelf.tree.bbox(current, "#0")[3])
+        self.main._set_ui_scale()
+        label, action = shelf._count_label, shelf._selection_action
+        for width in (320, 170, 320):
+            shelf.dock._set_width(width)
+            self.root.update()
+            self.assertEqual(shelf._count.get(), "已选 2 本")
+            for widget in (label, action):
+                self.assertTrue(widget.winfo_ismapped())
+                self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
+                self.assertLessEqual(widget.winfo_x() + widget.winfo_width(), widget.master.winfo_width())
+            if width == 320:
+                self.assertLessEqual(abs(label.winfo_y() + label.winfo_height() // 2
+                                         - action.winfo_y() - action.winfo_height() // 2), 1)
+            self.assertTrue(label.winfo_x() + label.winfo_width() + 6 <= action.winfo_x()
+                            or label.winfo_y() + label.winfo_height() + 4 <= action.winfo_y())
 
     def test_book_list_adapts_to_selection_and_keeps_full_paths_on_demand(self):
         self.root.deiconify()
@@ -1259,10 +1428,15 @@ class WorkspaceTabTests(unittest.TestCase):
         self.assertEqual(shelf._path_entry.get(), str(second.resolve()))
         self.assertIn("写入", shelf.detail.get())
         shelf._fit_book_columns(SimpleNamespace(width=shelf._table_threshold - 1))
-        self.assertEqual(tuple(shelf.tree.cget("displaycolumns")), ("compact",))
-        self.assertEqual(shelf.tree.set(ids[1], "compact").splitlines(), [second.stem, "已登记"])
+        self.assertTrue(shelf._compact_list)
+        self.assertIn("tree", map(str, shelf.tree.tk.splitlist(shelf.tree.cget("show"))))
+        self.assertEqual(tuple(shelf.tree.cget("displaycolumns")), ("state",))
+        self.assertEqual(shelf.tree.heading("#0", "text"), "书名")
+        self.assertEqual(shelf.tree.set(ids[1], "state"), "已登记")
+        self.assertEqual(shelf.tree.set(ids[1], "name"), second.name)
         shelf._fit_book_columns(SimpleNamespace(width=shelf._table_threshold + 10))
-        self.assertEqual(tuple(shelf.tree.cget("displaycolumns")), ("name", "state"))
+        self.assertFalse(shelf._compact_list)
+        self.assertEqual(tuple(shelf.tree.cget("displaycolumns")), ("state",))
         self.assertEqual(shelf.tree.selection(), (ids[1],))
         shelf.select_all()
         self.root.update()
@@ -1450,16 +1624,13 @@ class WorkspaceTabTests(unittest.TestCase):
                                else (dock.host, dock.panel_parent))
                 self.assertLessEqual(left.winfo_rootx() + left.winfo_width(), right.winfo_rootx())
                 self.assertGreater(dock.host.winfo_width(), dock.panel_parent.winfo_width())
-                compact = shelf.tree.winfo_width() < shelf._table_threshold
-                column = "compact" if compact else "state"
-                self.assertIn(column, shelf.tree.cget("displaycolumns"))
-                cell = shelf.tree.bbox(iid, column)
+                self.assertIn("state", shelf.tree.cget("displaycolumns"))
+                cell = shelf.tree.bbox(iid, "state")
                 self.assertTrue(cell, "已登记书籍的状态应在可见单元格中")
-                if compact:
-                    self.assertEqual(shelf.tree.set(iid, column).splitlines()[-1], shelf.tree.set(iid, "state"))
-                    font = ttk.Style(shelf.tree).lookup("Treeview", "font")
-                    line = int(shelf.tree.tk.call("font", "metrics", font, "-linespace"))
-                    self.assertGreaterEqual(cell[3], 2 * line)
+                name = shelf.tree.bbox(iid, "#0")
+                self.assertEqual(name[1::2], cell[1::2])
+                self.assertLessEqual(name[0] + name[2], cell[0])
+                self.assertGreaterEqual(cell[3], shelf._book_font.metrics("linespace") + 8)
                 x, y, width, height = cell
                 self.assertGreater(width, 0)
                 self.assertGreater(height, 0)

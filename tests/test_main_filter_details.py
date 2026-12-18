@@ -13,6 +13,35 @@ class MainFilterDetailsTests(unittest.TestCase):
     load = fixtures.MainShortcutsPreviewTests.load
     focus = fixtures.MainShortcutsPreviewTests.focus
 
+    def test_queue_fits_long_names_without_changing_the_write_target(self):
+        iid = self.load()[0]
+        tree = self.main.file_tree
+        item = self.main.items[iid]
+        target = item["pdf_path"].with_name("多卷本教材" * 10 + ".pdf")
+        item["pdf_path"] = target
+        self.main._paint_item(iid)
+        self.pump(lambda: tree.set(iid, "name").endswith("…"))
+        short = tree.set(iid, "name")
+        self.assertTrue(target.name.startswith(short[:-1]))
+        self.assertEqual(item["pdf_path"], target)
+        self.assertLessEqual(sum(tree.column(col, "width") for col in tree["columns"]), tree.winfo_width())
+
+    def test_queue_status_shortens_only_the_visible_label(self):
+        iid = self.load()[0]
+        item = self.main.items[iid]
+        checked = item["checked"]
+        self.main.file_tree.selection_set(iid)
+        for state, compact in (("已有书签，默认跳过", "将跳过"), ("已有书签，已跳过", "已跳过"),
+                               ("已写入，有提示，目录 JSON 保留", "已写入 !"), ("写入失败", "写入失败")):
+            item["state"] = state
+            self.main._paint_item(iid)
+            self.main._selected_file()
+            self.assertEqual(self.main.file_tree.set(iid, "state"), compact)
+            self.assertEqual(self.main.current_file_summary.get(), state)
+            self.assertEqual(item["state"], state)
+            self.assertEqual(item["checked"], checked)
+            self.assertEqual(self.main.file_tree.selection(), (iid,))
+
     def test_search_preserves_order_pairing_ready_plans_checks_and_hidden_write_count(self):
         ids = self.load()
         self.assertFalse(self.main.clear_file_filter_button.winfo_manager())

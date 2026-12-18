@@ -16,11 +16,11 @@ import zlib
 
 PALETTES = {
     "light": {
-        "background": "#f1f4f8", "surface": "#ffffff", "foreground": "#203047",
+        "background": "#f2f5f8", "surface": "#fffefc", "foreground": "#202c3a",
         "muted": "#35475c", "border": "#d4deea", "edge": "#6b7a8e", "input_background": "#fcfdff",
-        "heading": "#e3ebf6", "hover": "#e0ebfb", "disabled": "#556577", "accent": "#355dac",
-        "action": "#2d5092", "action_foreground": "#ffffff", "accent_active": "#233f76",
-        "checkmark": "#f8fbff", "selected_background": "#d6e7ff", "selected_foreground": "#163562",
+        "heading": "#e3ebf6", "hover": "#e1ebf5", "disabled": "#556577", "accent": "#345d91",
+        "action": "#305883", "action_foreground": "#ffffff", "accent_active": "#233f76",
+        "checkmark": "#f8fbff", "selected_background": "#dceaf8", "selected_foreground": "#163562",
         "pending": "#764211", "context": "#3a4c60", "error": "#833651", "success": "#175746",
         "masthead": "#fafbfd", "masthead_text": "#1c314e", "masthead_hint": "#394b60",
         "document_bar": "#e0ebfb", "document_text": "#233856",
@@ -31,13 +31,13 @@ PALETTES = {
         "ribbon": "#ad711f",
     },
     "dark": {
-        "background": "#191f29", "surface": "#242d3a", "foreground": "#eff4fb",
+        "background": "#191d25", "surface": "#242a34", "foreground": "#e9edf5",
         "muted": "#c6d2e1", "border": "#44536a", "edge": "#889ab1", "input_background": "#1d2633",
-        "heading": "#354358", "hover": "#354a62", "disabled": "#b1bdd1", "accent": "#a9caff",
+        "heading": "#354358", "hover": "#354a62", "disabled": "#b1bdd1", "accent": "#a5c4ff",
         "action": "#a9cbff", "action_foreground": "#152641", "accent_active": "#c8dfff",
         "checkmark": "#152641", "selected_background": "#344f72", "selected_foreground": "#f5f9ff",
         "pending": "#ffd294", "context": "#c9d6e5", "error": "#ffb5be", "success": "#a8e6cb",
-        "masthead": "#202936", "masthead_text": "#ebf3ff", "masthead_hint": "#c6d2e1",
+        "masthead": "#202630", "masthead_text": "#ebf3ff", "masthead_hint": "#c6d2e1",
         "document_bar": "#293a53", "document_text": "#f2f6ff",
         "paper_surround": "#141a22", "chapter": "#2c394a",
         "write_end": "#4c6587", "write_ink": "#c4dbff",
@@ -46,15 +46,15 @@ PALETTES = {
         "ribbon": "#f4bc73",
     },
     "eye_care": {
-        "background": "#d3ddce", "surface": "#e3e7d9", "foreground": "#25362e",
+        "background": "#d6ddcd", "surface": "#e1e6d9", "foreground": "#29382f",
         "muted": "#314134", "border": "#b6c7b5", "edge": "#637468", "input_background": "#e9eddf",
         "heading": "#c7d7c7", "hover": "#cce1d2", "disabled": "#485848", "accent": "#2e695a",
         "action": "#225848", "action_foreground": "#ffffff", "accent_active": "#174736",
-        "checkmark": "#f8fff7", "selected_background": "#afd6c6", "selected_foreground": "#14342c",
+        "checkmark": "#f8fff7", "selected_background": "#c1dcca", "selected_foreground": "#14342c",
         "pending": "#5b380c", "context": "#354638", "error": "#67283a", "success": "#12472c",
-        "masthead": "#dce5d7", "masthead_text": "#253a32", "masthead_hint": "#314134",
-        "document_bar": "#d6e5d6", "document_text": "#253d33",
-        "paper_surround": "#cbd7c7", "chapter": "#d6dfce",
+        "masthead": "#e3e8db", "masthead_text": "#253a32", "masthead_hint": "#314134",
+        "document_bar": "#dce8df", "document_text": "#253d33",
+        "paper_surround": "#ccd5c6", "chapter": "#d4dfce",
         "write_end": "#accdbb", "write_ink": "#214c41",
         "review_bar": "#d5e1ce", "review_end": "#e9d6b3", "review_ink": "#1d4036",
         "source_tint": "#ead9b7", "source_ink": "#493516", "target_tint": "#bde0ca", "target_ink": "#133e32",
@@ -229,7 +229,11 @@ def _settings(palette, rowheight, scale=100):
                     **{edge: [("focus", p["accent"])] for edge in ("bordercolor", "lightcolor", "darkcolor")}},
         },
         "Review.Treeview": {"configure": {"rowheight": rowheight}},
-        "BookList.Treeview": {"configure": {"rowheight": 2 * rowheight - round(4 * scale / 100)}},
+        "BookMarker.TLabel": {"configure": {"foreground": p["accent"], "padding": (0, 0)}},
+        "BookList.Treeview": {"configure": {"rowheight": rowheight + round(10 * scale / 100)}},
+        "BookList.Treeview.Heading": {"configure": {"padding": (3, 5), "background": p["chapter"],
+                                                     "foreground": p["muted"]}},
+        "BookTable.Treeview": {"configure": {"rowheight": rowheight + round(6 * scale / 100)}},
         "Treeview.Heading": {"configure": {"padding": (6, 4), "relief": "flat", "borderwidth": 0,
                                             "font": "PdfOutlineTitle", "background": p["heading"], "foreground": p["foreground"]},
                              "map": {"background": [("active", p["hover"])]}},
@@ -337,6 +341,24 @@ def _checkbutton_images(root, palette, size, existing=None):
         image.put(" ".join(rows))
         images[state] = image
     return images
+
+
+def book_status_icons(tree, line_height):
+    """Center each status mark on the single line of the book row."""
+    theme = ttk.Style(tree).theme_use().removeprefix("pdf_")
+    palette = PALETTES[theme]
+    size = max(6, round(line_height * .36))
+    gutter = size + 7
+    icons = {}
+    for tag, color in (("book_neutral", "disabled"), ("book_pending", "pending"),
+                       ("book_busy", "accent"), ("book_done", "success"), ("book_error", "error")):
+        image = tk.PhotoImage(master=tree, width=gutter, height=line_height)
+        top = (line_height - size) // 2
+        for y in range(size):
+            edge = round(size / 2 - math.sqrt((size / 2)**2 - (y + .5 - size / 2)**2))
+            image.put(palette[color], to=(2 + edge, top + y, 2 + size - edge, top + y + 1))
+        icons[tag] = image
+    return icons
 
 
 def _rounded_face(owner, fill, outline, thickness, backdrop, inset=(0, 0), tile=(64, 28), radius=4,
@@ -606,6 +628,28 @@ def _control_elements(owner, theme_name, palette, settings):
         {"width": 3, "height": 1, "sticky": "nswe"})}
     settings["Treeview.Row"] = {"layout": [("Treeitem.row", {"sticky": "nswe", "children": [
         ("PdfSelection.line", {"side": "left", "sticky": "ns"})]})]}
+
+    # A single inset tile per theme separates adjacent selections. Keep the
+    # original Treeview hit area, including the small gap between painted rows.
+    # A long selection should stay quieter than the active outline entry.
+    tint = {"pdf_light": "#e7f0fb", "pdf_dark": "#30455f", "pdf_eye_care": "#c9dfce"}[theme_name]
+    images["book_selected"] = _rounded_face(
+        owner, tint, tint, 0, p["surface"],
+        inset=(1, 2), radius=6, solid_corners=True)
+    elements["PdfBook.selection"] = {"element create": (
+        "image", strip("book_idle", None, 28, 64), ("selected", images["book_selected"]),
+        {"border": 8, "height": 1, "width": 1, "sticky": "nswe"})}
+    for style in ("BookList.Treeview", "BookTable.Treeview"):
+        settings[style + ".Row"] = {"layout": [
+            ("Treeitem.row", {"sticky": "nswe", "children": [
+                ("PdfBook.selection", {"sticky": "nswe"})]})]}
+    # The flat title column needs no disclosure control. Only the status cell draws the dot.
+    settings["BookList.Treeview.Item"] = {"configure": {"padding": (3, 0, 5, 0)}, "layout": [
+        ("Treeitem.padding", {"sticky": "nswe", "children": [
+            ("Treeitem.text", {"sticky": "nswe"})]})]}
+    settings["BookList.Treeview.Cell"] = {"layout": [
+        ("Treeitem.image", {"side": "left", "sticky": ""}),
+        ("Treeitem.text", {"sticky": "nswe"})]}
 
     line = strip("underline", p["accent"], 3)
     idle = strip("empty_line", None, 3)
@@ -880,6 +924,9 @@ def refresh_theme_widgets(widget):
         elif isinstance(current, ttk.Treeview):
             current.tag_configure("pending", foreground=palette["pending"])
             current.tag_configure("file_error", foreground=palette["error"])
+            current.tag_configure("active_book", foreground=palette["target_ink"], font="PdfOutlineTitle")
+            current.tag_configure("book_done", foreground=palette["success"])
+            current.tag_configure("book_hover", background=palette["hover"])
             current.tag_configure("context", foreground=palette["context"])
             current.tag_configure("outline_heading", font="PdfOutlineTitle", background=palette["chapter"])
         elif isinstance(current, ttk.Entry):
@@ -900,6 +947,8 @@ def refresh_theme_widgets(widget):
 
 
 def _motion_allowed(widget):
+    if getattr(widget.winfo_toplevel(), "_reduce_motion", False):
+        return False
     if widget.tk.call("tk", "windowingsystem") != "win32":
         return False
     import ctypes

@@ -50,6 +50,16 @@ class EditorSessionTests(unittest.TestCase):
         self.assertEqual(restored.entries[2].level, 20)
         self.assertEqual(restored.entries[2].title, "")
 
+    def test_whole_page_flag_is_optional_on_disk_and_explicit_after_loading(self):
+        state = self.state()
+        state["draft"]["entries"][0]["reset_point"] = True
+        path = self.store.save(self.pdf, state)
+        rows = json.loads(path.read_text(encoding="utf8"))["state"]["draft"]["entries"]
+        self.assertIs(rows[0]["reset_point"], True)
+        self.assertNotIn("reset_point", rows[1])
+        self.assertIs(state["draft"]["entries"][1]["reset_point"], False)
+        self.assertEqual(self.store.load(self.pdf), state)
+
     def test_snapshot_and_restore_are_independent_and_default_sources_are_none(self):
         draft = self.draft()
         state = snapshot_state(draft)

@@ -36,6 +36,28 @@ class OutlineAITests(unittest.TestCase):
         return recognize(dict(self.book, mode=mode), ("example", "model", "secret"),
                          Event(), lambda message: None, **kwargs)
 
+    def test_cross_page_gap_and_reuse_after_ordinary_confirmation(self):
+        from ai_checkpoints import draft_identity
+        original = Draft(self.pdf, 8, [
+            DraftEntry(1, "Chapter 1 Intro", 1, 4, source_page=1),
+            DraftEntry(2, "1.1 First", 1, 4, source_page=1),
+            DraftEntry(2, "1.3 Third", 3, 6, source_page=2),
+            DraftEntry(1, "Chapter 2 End", 4, 7, source_page=3),
+        ], [1, 2, 3], None, "OCR", [])
+        scopes, unknown = review_scopes(original, [], "preserve")
+        self.assertEqual((scopes["疑点所在页"], unknown), ([1, 2], 0))
+        scopes, _ = review_scopes(original, [2], "preserve", focus="仅所选")
+        self.assertEqual(scopes["仅所选"], [2])
+        first = draft_identity(original)
+        original.entries[0].confirmed = True
+        self.assertEqual(first, draft_identity(original))
+        original.entries[1].confidence = "低"
+        self.assertNotEqual(first, draft_identity(original))
+        original.entries[1].confirmed = True
+        self.assertEqual(first, draft_identity(original))
+        original.entries[2].title = "1.2 Second"
+        self.assertNotEqual(first, draft_identity(original))
+
     def test_scope_suggests_actual_problem_pages_and_preserves_unsourced_bookmarks(self):
         original = Draft(self.pdf, 8, [
             DraftEntry(1, "Start", 1, 5, source_page=1),

@@ -79,6 +79,10 @@ def _validated_state(state):
         for name in ("confidence", "note"):
             if name in entry and not isinstance(entry[name], str):
                 raise ValueError(f"{name}须为文字。")
+        if type(entry.setdefault("reset_point", False)) is not bool:
+            raise ValueError("整页定位标记须为布尔值。")
+        if entry.get("reset_point") and entry.get("target_point") is not None:
+            raise ValueError("整页定位与页内落点不能同时使用。")
         confirmed = entry.get("confirmed", False)
         if type(confirmed) is not bool:
             raise ValueError("确认状态须为布尔值。")
@@ -258,6 +262,10 @@ class DraftStore:
 
     def _write_state(self, pdf, target, identity, clean, *, expected_bytes=None):
         self.root_dir.mkdir(parents=True, exist_ok=True)
+        # The validated copy is private. Keep pre-reset drafts readable by older trials.
+        for entry in clean["draft"]["entries"]:
+            if not entry["reset_point"]:
+                del entry["reset_point"]
         envelope = {"schema_version": 1, "pdf": identity, "state": clean}
         temporary = None
         try:

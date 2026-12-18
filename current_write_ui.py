@@ -53,8 +53,27 @@ def bookmark_description(rows, index):
     return f"第 {index + 1} 项 · {level} 级 · {destination}　{title}"
 
 
+def write_difference(plan):
+    if not plan.existing:
+        return [], {}
+    from bookmark_destinations import same_point, match_original
+    changes = changed_bookmark_rows(plan.existing, plan.rows)
+    positions = {}
+    used = {new for old, new in changes}
+    for new, old in match_original(plan.existing, plan.rows).items():
+        if old >= len(getattr(plan, "original_points", ())):
+            continue
+        before = plan.original_points[old]
+        after = plan.preview[new].get("target_point")
+        if (after or plan.preview[new].get("reset_point")) and not same_point(before, after):
+            positions[old, new] = before, after
+            if new not in used:
+                changes.append((old, new))
+    return changes, positions
+
+
 class CurrentWriteSheet(ttk.Frame):
-    def __init__(self, parent, plan, options, *, on_confirm, on_cancel):
+    def __init__(self, parent, plan, options, *, on_confirm, on_cancel, difference=None):
         super().__init__(parent, padding=(10, 6), style="Paper.TFrame")
         self.plan = plan
         self.defaults = dict(options)
@@ -72,7 +91,9 @@ class CurrentWriteSheet(ttk.Frame):
         self.cache = tk.BooleanVar(self, value=options["clear_jasminum_cache"])
 
         def confirm():
-            on_confirm(dict(existing="replace" if self.replace.get() else "skip", backup=self.backup.get(),
+            style = self.defaults.get("bookmark_style", "preserve")
+            extra = {"bookmark_style": style} if style != "preserve" else {}
+            on_confirm(dict(**extra, existing="replace" if self.replace.get() else "skip", backup=self.backup.get(),
                             backup_dir=self.defaults["backup_dir"] if self.backup.get() else None,
                             clear_jasminum_cache=self.cache.get()))
 
@@ -89,6 +110,7 @@ class CurrentWriteSheet(ttk.Frame):
         self.summary.bind("<Configure>", self._wrap_summary)
         self.choices = choices = ttk.Frame(self, style="Paper.TFrame")
         choices.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        self._changes, self._positions = difference if difference is not None else write_difference(plan)
         self._change_index = 0
         self._difference = None
         controls = []
@@ -115,7 +137,6 @@ class CurrentWriteSheet(ttk.Frame):
             self.summary.configure(wraplength=width)
 
     def _build_difference(self):
-        self._changes = changed_bookmark_rows(self.plan.existing, self.plan.rows)
         panel = self._difference = ttk.Frame(self, style="Paper.TFrame")
         panel.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         panel.columnconfigure(1, weight=1)
@@ -146,8 +167,14 @@ class CurrentWriteSheet(ttk.Frame):
         index = self._change_index
         old, new = self._changes[index]
         self._change_caption.configure(text=f"书签对照　{index + 1} / {len(self._changes)}")
-        for (label, tip), rows, row in zip(self._change_labels, (self.plan.existing, self.plan.rows), (old, new)):
+        positions = self._positions.get((old, new))
+        for side, ((label, tip), rows, row) in enumerate(zip(self._change_labels, (self.plan.existing, self.plan.rows), (old, new))):
             tip.text = bookmark_description(rows, row)
+            if positions:
+                point = positions[side]
+                location = f"横 {point[0]:.1%}  纵 {point[1]:.1%}" if point else "整页定位" if side and self.plan.preview[new].get("reset_point") else "默认位置"
+                tip.text = f"{location}  ·  {tip.text}"
+
             label.configure(text=" ".join(tip.text.splitlines()))
         self._previous.state(["disabled" if index == 0 else "!disabled"])
         self._next.state(["disabled" if index == len(self._changes) - 1 else "!disabled"])
@@ -171,12 +198,28 @@ class CurrentWriteSheet(ttk.Frame):
         blocked = bool(self.plan.existing) and not self.replace.get()
         self.confirm_button.state(["disabled" if blocked else "!disabled"])
         parts = [f"目录 {len(self.plan.rows)} 项"]
+        if self.defaults.get("bookmark_style", "preserve") != "preserve":
+            from recognition_settings import STYLES, label_for
+            parts.append(label_for(STYLES, self.defaults["bookmark_style"]))
         if self.plan.existing:
             count = len(self.plan.existing)
             parts.append(f"原有 {count} 项，当前跳过" if blocked else f"替换原有 {count} 项")
+            if self._changes:
+                decrease = count - len(self.plan.rows)
+                detail = f"变化 {len(self._changes)} 处"
+                if decrease > 0:
+                    detail += f"，净减少 {decrease} 项"
+                parts.append(detail)
+            else:
+                parts.append("目录内容一致")
         if self.plan.page_labels is not None:
             parts.append("更新阅读器页标")
-        parts.append("写入前备份" if self.backup.get() else "不备份")
+        if self.backup.get():
+            parts.append("写入前备份")
+        elif self.plan.existing and not blocked:
+            parts.insert(0, "将覆盖原书签，不备份")
+        else:
+            parts.append("不备份")
         parts.append("清缓存（须退出 Zotero）" if self.cache.get() else "保留缓存")
         self.summary.configure(text=" · ".join(parts))
         destination = self.defaults["backup_dir"] or self.plan.pdf_path.parent / "_backup"
@@ -202,4 +245,4 @@ class CurrentWriteSheet(ttk.Frame):
         self.choices = self.summary = self.options_button = self.replace_toggle = None
         self.cancel_button = self.confirm_button = self.backup_tip = self.plan = None
         self._difference = self._change_labels = self._change_caption = None
-        self._changes = self._cancel = self._next = self._previous = None
+        self._changes = self._positions = self._cancel = self._next = self._previous = None

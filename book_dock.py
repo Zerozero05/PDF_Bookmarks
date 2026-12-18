@@ -196,7 +196,9 @@ class BookDock:
         if self.width_dip:
             preferred = round(self.width_dip * self.parent.winfo_fpixels("1i") / 96)
         else:
-            preferred = min(self.panel_width(), self._size[0] - self.owner.minsize()[0])
+            # Use spare space for book titles, retaining the existing work area at minimum size.
+            spare = self._size[0] - self.owner.minsize()[0]
+            preferred = min(self.panel_width(), max(spare, min(252, 170 + spare)))
         return self._bounded_width(preferred)
 
     def _start_drag(self, event):
