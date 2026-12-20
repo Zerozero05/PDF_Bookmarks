@@ -74,7 +74,7 @@ def write_difference(plan):
 
 class CurrentWriteSheet(ttk.Frame):
     def __init__(self, parent, plan, options, *, on_confirm, on_cancel, difference=None):
-        super().__init__(parent, padding=(10, 6), style="Paper.TFrame")
+        super().__init__(parent, padding=(12, 9), style="Paper.TFrame")
         self.plan = plan
         self.defaults = dict(options)
         self._overrides = set()
@@ -84,8 +84,8 @@ class CurrentWriteSheet(ttk.Frame):
         add_tooltip(title, str(plan.pdf_path))
         actions = ttk.Frame(self, style="Paper.TFrame")
         actions.grid(row=0, column=1, sticky="e", padx=(8, 0))
-        self.cancel_button = ttk.Button(actions, text="取消", command=on_cancel)
-        self.cancel_button.pack(side="left", padx=(0, 4))
+        self.cancel_button = ttk.Button(actions, text="取消", command=on_cancel, style="Sheet.TButton")
+        self.cancel_button.pack(side="left", padx=(0, 8))
         self.replace = tk.BooleanVar(self, value=options["existing"] == "replace")
         self.backup = tk.BooleanVar(self, value=options["backup"])
         self.cache = tk.BooleanVar(self, value=options["clear_jasminum_cache"])
@@ -97,12 +97,12 @@ class CurrentWriteSheet(ttk.Frame):
                             backup_dir=self.defaults["backup_dir"] if self.backup.get() else None,
                             clear_jasminum_cache=self.cache.get()))
 
-        self.confirm_button = ttk.Button(actions, text="确认写入此 PDF", command=confirm, style="Accent.TButton")
+        self.confirm_button = ttk.Button(actions, text="确认写入此 PDF", command=confirm, style="Commit.Accent.TButton")
         self.confirm_button.pack(side="left")
         summary_bar = ttk.Frame(self, style="Paper.TFrame")
         summary_bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(3, 0))
         summary_bar.columnconfigure(1, weight=1)
-        self.options_button = ttk.Button(summary_bar, text="写入详情", style="Disclosure.TButton",
+        self.options_button = ttk.Button(summary_bar, text="写入详情", style="Paper.Disclosure.TButton",
                                          command=lambda: self._show_choices(not self.options_button.instate(["selected"])))
         self.options_button.grid(row=0, column=0, sticky="w", padx=(0, 8))
         self.summary = ttk.Label(summary_bar, width=1, justify="left", style="PaperDetail.TLabel")
@@ -156,9 +156,11 @@ class CurrentWriteSheet(ttk.Frame):
                 button.bind("<Escape>", lambda _e: self._cancel() or "break")
         self._change_labels = []
         for number, name in enumerate(("原书签", "将写入"), 1):
-            ttk.Label(panel, text=name, style="PaperDetail.TLabel").grid(row=number, column=0, sticky="nw", padx=(0, 8))
+            role = "Source" if number == 1 else "Target"
+            ttk.Label(panel, text=name, style=role + ".Diff.TLabel", padding=(6, 2)).grid(
+                row=number, column=0, sticky="nw", padx=(0, 10), pady=(4, 0))
             label = ttk.Label(panel, width=1, anchor="w", justify="left", style="PaperDetail.TLabel")
-            label.grid(row=number, column=1, columnspan=2, sticky="ew")
+            label.grid(row=number, column=1, columnspan=2, sticky="ew", pady=(4, 0))
             self._change_labels.append((label, add_tooltip(label, "")))
         self._show_change(0)
 

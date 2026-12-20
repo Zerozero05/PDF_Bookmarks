@@ -123,8 +123,10 @@ class GuiSupportTests(unittest.TestCase):
         pdf = self.folder / "彩色 测试.pdf"
         make_pdf(pdf)
         original = pdf.read_bytes()
-        first = support.render_page(pdf, 1, max_width=100, max_height=120)
-        second = support.render_page(pdf, 2, max_width=100, max_height=120)
+        with patch.object(pymupdf.TOOLS, "store_shrink", wraps=pymupdf.TOOLS.store_shrink) as shrink:
+            first = support.render_page(pdf, 1, max_width=100, max_height=120)
+            second = support.render_page(pdf, 2, max_width=100, max_height=120)
+        self.assertEqual([call.args for call in shrink.call_args_list], [(100,), (100,)])
         self.assertTrue(second.startswith(b"\x89PNG\r\n\x1a\n"))
         pixmap = pymupdf.Pixmap(second)
         self.assertEqual((pixmap.width, pixmap.height), (100, 120))

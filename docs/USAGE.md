@@ -2,11 +2,19 @@
 
 <a name="outline-studio"></a>
 
-## v3.0.0 快速上手
+## v3.1.0 快速上手
 
 原「识别设置」已更名为「设置」，可在这里调整 AI 服务、目录规则、书签写入和工作台偏好。
 
-**日常只需打开书、核对疑点、确认输出。** 有草稿或原书签时先接续。需要补充目录时，点「文件与识别」或「更多校对」中的「目录工具…」。Ctrl+K 可以搜索工具，已自定义为其他命令时仍以原快捷键为准。输入关键词可跨分类搜索。
+**日常只需打开书、核对疑点、确认输出。** 有草稿或原书签时先接续。需要补充目录时，点「文件与识别」或「更多校对」中的「目录工具…」。Ctrl+K 可以搜索工具，已自定义为其他命令时仍以原快捷键为准。
+
+**搜索工具** 点击顶栏「搜索目录工具」。输入「页码」「迁移」或「AI 设置」等关键词即可跨分类查找。用 ↑ ↓ 选择，Enter 打开。按 Esc 清空搜索，再按一次关闭。
+
+**切换配色** 在「视图 → 外观」切换日间、夜间和护眼。书单的 ▸ 指向打开的书，浅色块表示批量选择。目录选中行有清晰的侧线。对照时，暖色对应原页或原书签，青色对应目标页或修改结果。紫色的「AI 校对」用于检查目录。切换外观不会改变 PDF 书页颜色。
+
+目录树和详细表格都会收起整本书为空的印刷页列和可信提示列。要补印刷页，可以先选中条目，再打开「编辑条目」。窄窗会优先保留标题和目标页，悬停在标题上可查看详情。
+
+选中一项后切换「目录原页」和「目标页」，看预览上方的只读页码。左侧的数字是当前 PDF 实际页和总页数。在条目对应的目录原页可看到已有的目标 PDF 页，在匹配的目标页可看到该条目的印刷页。没有匹配项时不会推断印刷页。
 
 | 你手上的书 | 建议操作 |
 | --- | --- |
@@ -75,13 +83,15 @@
 
 书单顶部可查找、添加书籍或打开「操作」。左侧箭头跟随正在校对的书，筛选或滚动使它离开视野时，箭头也会隐藏。底部显示数量，单选时可「打开校对」，多选时可「开始所选」。宽度不足时按钮移到数量下方。工作页按剩余宽度排版，保存和写入位于页底，页面工具会换行。
 
-长书名显示不全时，拖动窗内书单与正文之间的分隔线，松手后应用并记住宽度。双击分隔线恢复自动宽度。也可用 Tab 移到分隔线，按左右键调整或按 Home 恢复。
+窄书单会尽量保留区分不同卷次的数字。同名书可通过年份、作者或目录名辨认。需要看更多文字时，拖动窗内书单与正文之间的分隔线，松手后应用并记住宽度。双击分隔线恢复自动宽度。也可用 Tab 移到分隔线，按左右键调整或按 Home 恢复。
 
 校对表较窄时优先显示标题、页码和状态。整本书都没有印刷页码时，窄表会收起这一列。在「编辑条目」填入首个印刷页码后，该列自动显示。把鼠标停在标题上或用键盘移到该行，可读完整标题与可信提示。
 
-选中一本书后，双击书名、按 Enter 或点「打开校对」即可开始编辑。在「操作 → 书籍详情」可查看完整 PDF 路径、识别范围及校对、写入状态。书名相同时，可悬停查看路径，也可在详情里选中复制。Ctrl、Shift 或 Ctrl+A 可多选。多选后按 Enter 或点「开始所选」批量识别，单本识别也可从「操作」进入。右键书名或按 Shift+F10 可设置任务、取消正在处理的书或「加入书签写入」。书单记住上次选中的书。
+选中一本书后，双击书名、按 Enter 或点「打开校对」即可开始编辑。在「操作 → 书籍详情」可查看完整 PDF 路径、识别范围及校对、写入状态。书名相同时，可悬停查看路径，也可在详情里选中复制。Ctrl、Shift 或 Ctrl+A 可多选。多选后按 Enter 或点「开始所选」批量识别，单本识别也可从「操作」进入。右键书名或按 Shift+F10 可设置任务、取消正在处理的书或「加入书签写入」。书单会记住上次选中的书。焦点回到书单后，可用方向键从这本书继续选择。单本写入成功后，即使还有未逐项确认的书签，也可在「已完成」找到该书，在「书籍详情」分别查看校对和写入状态。
 
-本地任务沿用优先打开已有书签的设置。指定目录页范围后重新识别该范围。AI 识别及 AI 复核需要按书指定实际 PDF 目录页，提交前显示服务、模型与发送页清单。复核可读取关联 JSON、同名 .toc.json，或直接使用 PDF 内嵌书签。已完成结果随书单保存，正式目录在校对后导出。收起书单时队列继续运行，退出程序后可手动重试。列表菜单可取消任务、移除所选或清空书单。
+**草稿与目录来源** 从书单打开同一本书时，若手改草稿与后台结果同时存在，选择「是」继续校对原稿，「否」采用识别结果。原稿来自另一份 JSON 时，程序会询问是否切换到新关联的文件。指定的 JSON 已移走且没有可用草稿或结果时，取消即可留在当前书，也可以只打开 PDF。
+
+本地任务沿用优先打开已有书签的设置。指定目录页范围后重新识别该范围。AI 识别及 AI 复核需要按书指定实际 PDF 目录页，需要联网时，提交前显示服务、模型与发送页清单。若整批都能使用本地结果，或跳过 AI 任务后只剩本地识别，确认框会提示「在本机处理」。复核可读取关联 JSON、同名 .toc.json，或直接使用 PDF 内嵌书签。已完成结果随书单保存，正式目录在校对后导出。收起书单时队列继续运行，退出程序后可手动重试。列表菜单可取消任务、移除所选或清空书单。
 
 <a name="开发版的识别设置"></a>
 
@@ -110,13 +120,13 @@
 | 阅读器显示前言 i、ii 和正文 1、2 | 在「页面工具 → 页码与落点 → 阅读器页标」填写前言与正文的实际起页。写入后会替换该书原有页标。选择「保留 PDF 自身页标」即可取消这次替换。 |
 | 检查视觉 API 是否适合复核目录 | 在「设置 → AI 服务」填写地址、视觉模型和密钥，点击「用示例图测试连接」。只发送内置示例图，是否保存设置由你决定。 |
 
-普通目录继续输出版本 1 的 JSON。带页内坐标、显式页标，或需要同时保存手工指定的实际页和印刷页时，本版可输出版本 2。页内坐标是显示页上的 0–1 相对位置。v2.0.0 正式程序仅支持版本 1 的 JSON；新程序可读取两种。草稿里的改动先核对、保存，再由写入页写入 PDF。原件的备份与清理沿用写入页已有选项。
+普通目录继续输出版本 1 的 JSON。带页内坐标、显式页标，或需要同时保存手工指定的实际页和印刷页时，本版可输出版本 2。页内坐标是显示页上的 0–1 相对位置。v2.0.0 正式程序仅支持版本 1 的 JSON；新程序可读取两种。核对草稿后，点「写入当前 PDF…」并确认。备份和清理选项见「写入详情」。
 
 借鉴了目录文本编辑、原页定位、分段纠偏及识别核验的交互思路。这些操作复用程序已有的 Tk、PyMuPDF 和视觉接口，扫描仍用本地 OCR。参考项目见 [pdf-toc-ocr](https://github.com/ennheng/pdf-toc-ocr)、[autoContents](https://github.com/NatsUIJM/autoContents)、[toc_forge](https://github.com/electroniccc/toc_forge)、[QuickOutline](https://github.com/ririv/QuickOutline)、[PDFPatcher](https://github.com/wmjordan/PDFPatcher) 和 [pdf-bookmark-tool](https://github.com/neulf/pdf-bookmark-tool)。
 
 ### 正式版操作指南
 
-本页适用于 v2.2.0。正式附件见 [GitHub Releases](https://github.com/Zerozero05/PDF_Bookmarks/releases)，两种 GUI 均支持共享专注、列宽记忆、右键操作及 F1 帮助。
+正式附件见 [GitHub Releases](https://github.com/Zerozero05/PDF_Bookmarks/releases)，两种 GUI 均支持共享专注、列宽记忆、右键操作及 F1 帮助。
 
 从「视图 → 批量写入…」进入队列，先选文件并预览。单本预览成功时，顶栏「文件队列」可展开勾选、文件来源和列表操作，再点一次回到宽幅预览。处理多本书时队列直接显示。
 
@@ -171,11 +181,11 @@
 
 | 下载文件 | 打开方式 |
 | --- | --- |
-| [PDF_Bookmarks_v2.2.0_win_x64.exe](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v2.2.0/PDF_Bookmarks_v2.2.0_win_x64.exe) | 单文件版，直接运行；每次启动会临时解包运行库 |
-| [PDF_Bookmarks_v2.2.0_win_x64_portable.zip](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v2.2.0/PDF_Bookmarks_v2.2.0_win_x64_portable.zip) | 便携文件夹版，完整解压后运行 `PDF_Bookmarks\PDF_Bookmarks.exe` |
-| [PDF_Bookmarks_v2.2.0_win_x64_full.zip](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v2.2.0/PDF_Bookmarks_v2.2.0_win_x64_full.zip) | 完整包，含源码、CLI、说明和单文件 GUI；解压后运行 `PDF_Bookmarks\dist\PDF_Bookmarks.exe` |
+| [PDF_Bookmarks_v3.1.0_win_x64.exe](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v3.1.0/PDF_Bookmarks_v3.1.0_win_x64.exe) | 单文件版，直接运行；每次启动会临时解包运行库 |
+| [PDF_Bookmarks_v3.1.0_win_x64_portable.zip](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v3.1.0/PDF_Bookmarks_v3.1.0_win_x64_portable.zip) | 便携文件夹版，完整解压后运行 `PDF_Bookmarks\PDF_Bookmarks.exe` |
+| [PDF_Bookmarks_v3.1.0_win_x64_full.zip](https://github.com/Zerozero05/PDF_Bookmarks/releases/download/v3.1.0/PDF_Bookmarks_v3.1.0_win_x64_full.zip) | 完整包，含源码、CLI、说明和单文件 GUI；解压后运行 `PDF_Bookmarks\dist\PDF_Bookmarks.exe` |
 
-便携版须让 EXE、`_internal`、`package-manifest.json` 与其余文件保留在同一文件夹内；移动时移动整个 `PDF_Bookmarks` 文件夹。它省去每次启动的临时解包，功能与单文件版相同，不承诺每页 OCR 或 PDF 写入提速。完整 Windows ZIP 中的 GUI 仍是单文件版，与便携 ZIP 不同。下载文件使用 `SHA256SUMS.txt` 校验；便携 ZIP 另附 `PDF_Bookmarks_v2.2.0_win_x64_portable.zip.sha256`。`update-manifest.json` 供程序检查更新使用。原设置路径保持不变；历史 v1.4.1 的 ZIP 内部名称仍为 `ZoteroPDFBookmarks`。
+便携版须让 EXE、`_internal`、`package-manifest.json` 与其余文件保留在同一文件夹内；移动时移动整个 `PDF_Bookmarks` 文件夹。它省去每次启动的临时解包，功能与单文件版相同，不承诺每页 OCR 或 PDF 写入提速。完整 Windows ZIP 中的 GUI 仍是单文件版，与便携 ZIP 不同。下载文件使用 `SHA256SUMS.txt` 校验；便携 ZIP 另附 `PDF_Bookmarks_v3.1.0_win_x64_portable.zip.sha256`。`update-manifest.json` 供程序检查更新使用。原设置路径保持不变；历史 v1.4.1 的 ZIP 内部名称仍为 `ZoteroPDFBookmarks`。
 
 1. 从发布页下载所选程序，按上表打开。程序面向 Windows 10/11 x64。
 2. 找到需要添加或更新书签的 PDF，关闭这本 PDF 的阅读窗口。
@@ -570,7 +580,7 @@ v1.9.0 当时采用“文件 / 编辑 / 视图 / 帮助”四菜单；当前本�
 
 ## 命令行
 
-源码入口：`launch_cli.cmd`；本地构建或完整包中的可执行入口：`dist\PDF_Bookmarks_CLI.exe`；发布页单独下载的 CLI 文件名为 `PDF_Bookmarks_v2.2.0_win_x64_cli.exe`。下面的命令在项目文件夹中运行，也可把 `launch_cli.cmd` 替换为所用 CLI 的实际路径。
+源码入口：`launch_cli.cmd`；本地构建或完整包中的可执行入口：`dist\PDF_Bookmarks_CLI.exe`；发布页单独下载的 CLI 文件名为 `PDF_Bookmarks_v3.1.0_win_x64_cli.exe`。下面的命令在项目文件夹中运行，也可把 `launch_cli.cmd` 替换为所用 CLI 的实际路径。
 
 ```powershell
 # 预览同名目录文件

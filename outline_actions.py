@@ -12,8 +12,8 @@ from toc_generation import Draft, _cancelled
 
 
 def commands(editor):
-    win = ReviewWindow(editor.window, "目录工具", "输入关键词后按 Enter。默认本机处理，AI 发送前会展示裁图。")
-    win.geometry("640x500")
+    win = ReviewWindow(editor.window, "目录工具", "输入关键词搜索所有工具，或直接按用途选择。发送给 AI 前会展示裁图。")
+    win.geometry("650x460")
     query = tk.StringVar(win)
     filters = ttk.Frame(win.body)
     filters.pack(fill="x", pady=(0, 10))
@@ -23,13 +23,23 @@ def commands(editor):
     category.pack(side="left", padx=(0, 8))
     search = ttk.Entry(filters, textvariable=query)
     search.pack(side="left", fill="x", expand=True)
-    tree = ttk.Treeview(win.body, columns=("group", "action"), show="", selectmode="browse")
-    tree.column("group", width=95, stretch=False)
-    tree.column("action", width=400)
+    tree = ttk.Treeview(win.body, columns=("group", "action"), show="", selectmode="browse",
+                        style="BookTable.Treeview")
+    tree.column("group", width=80, stretch=False, anchor="center")
+    tree.column("action", width=360)
     bar = ttk.Scrollbar(win.body, command=tree.yview)
-    tree.configure(yscrollcommand=bar.set)
-    bar.pack(side="right", fill="y")
+
+    def scroll(first, last):
+        bar.set(first, last)
+        if float(first) > 0 or float(last) < 1:
+            if not bar.winfo_manager():
+                bar.pack(side="right", fill="y", before=tree)
+        elif bar.winfo_manager():
+            bar.pack_forget()
+
+    tree.configure(yscrollcommand=scroll)
     tree.pack(fill="both", expand=True)
+    empty = ttk.Label(tree, text="没有匹配的工具，试试「页码」或「书签」。", style="Hint.TLabel")
     items = [
         ("校对", "核对正文标题、页码偏移和页内落点", lambda: start(editor, "audit")),
         ("生成", "从正文标题提取目录", lambda: start(editor, "body")),
@@ -52,19 +62,28 @@ def commands(editor):
         ("校对", "显示或隐藏手动删除的 AI 候选", editor.toggle_deleted_candidates),
         ("设置", "目录规则和校对习惯", lambda: editor._open_settings("rules")),
         ("设置", "写入默认值", lambda: editor._open_settings("writing")),
+        ("设置", "AI 服务与视觉模型", lambda: editor._open_settings("service")),
     ]
     def update(*_):
+        terms = query.get().casefold().split()
         tree.delete(*tree.get_children())
         for i, (group, name, _) in enumerate(items):
-            if not query.get().strip():
+            if not terms:
                 section = {"恢复": "迁移", "索引": "导出", "编辑": "校对"}.get(group, group)
                 if scope.get() == "常用":
                     if i not in ((0, 7, 8, 11, 13, 15) if editor.draft else (1, 2, 3, 4, 5, 6)):
                         continue
                 elif scope.get() not in ("全部", section):
                     continue
-            if all(t in (group+name).casefold() for t in query.get().casefold().split()):
+            if all(t in (group + name).casefold() for t in terms):
                 tree.insert("", "end", str(i), values=(group, name))
+        count = len(tree.get_children())
+        if count:
+            empty.place_forget()
+        else:
+            empty.place(relx=.5, rely=.45, anchor="center")
+        label = f"搜索到 {count} 项" if terms else scope.get()
+        win.status.set(f"{label}    ↑ ↓ 选择    Enter 打开    Esc " + ("清除搜索" if terms else "关闭"))
         move(0)
 
     def move(step):
@@ -91,8 +110,18 @@ def commands(editor):
     win.watch(query, "write", update)
     search.bind("<Down>", lambda _: move(1))
     search.bind("<Up>", lambda _: move(-1))
-    tree.bind("<Double-1>", choose)
+    def escape(_event):
+        if query.get().strip():
+            query.set("")
+            search.focus_set()
+        else:
+            win.destroy()
+        return "break"
+
+    tree.bind("<Double-1>", lambda event: choose() if tree.identify_row(event.y) else "break")
+    win.bind("<Escape>", escape)
     win.bind("<Return>", choose)
+    win.bind("<KP_Enter>", choose)
     update()
     win.show()
     search.focus_set()

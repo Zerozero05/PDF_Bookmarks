@@ -41,18 +41,19 @@ def sha256(path):
 def release_notes(current):
     changelog = ROOT / "CHANGELOG.md"
     if changelog.is_file():
+        # The update dialog already shows the version above the plain-text notes.
         section = []
+        in_release = False
         for line in changelog.read_text(encoding="utf-8").splitlines():
             if line.startswith("## "):
-                if section:
+                if in_release:
                     break
-                if not re.match(rf"## \[?v?{re.escape(current)}(?:\]|\s|$)", line):
-                    continue
+                in_release = bool(re.match(rf"## \[?v?{re.escape(current)}(?:\]|\s|$)", line))
+            elif in_release and not line.startswith('<a name="'):
                 section.append(line)
-            elif section:
-                section.append(line)
-        if section:
-            return "\n".join(section).strip()
+        notes = "\n".join(section).strip()
+        if notes:
+            return notes
     return f"PDF_Bookmarks v{current}: https://github.com/Zerozero05/PDF_Bookmarks/blob/v{current}/CHANGELOG.md"
 
 

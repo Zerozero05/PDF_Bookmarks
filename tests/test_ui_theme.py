@@ -181,6 +181,9 @@ class ThemeTests(unittest.TestCase):
                 images = self.root._pdf_checkbutton_images["pdf_" + name]
                 checked = images["selected"]
                 size = checked.width()
+                for image in images.values():
+                    self.assertTrue(image.transparency_get(0, 0))
+                    self.assertTrue(image.transparency_get(size - 1, size - 1))
 
                 def pixel(x, y):
                     return checked.get(round(x * (size - 1)), round(y * (size - 1)))

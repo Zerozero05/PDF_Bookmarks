@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import queue
+from time import monotonic
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
@@ -21,7 +22,7 @@ from help_dialog import show_help
 from ui_layout import ColumnMemory, PaneMemory, fit_text, visible_cells
 from window_controls import TitlebarPin
 from shortcut_keys import ShortcutProfile
-from session_cache import SessionCache, document_path, pdf_identity
+from session_cache import WORKSPACE_CACHE_BYTES, SessionCache, document_path, pdf_identity
 
 _DRAFT_WRITE_WARNING = "书签已写入，原恢复草稿已保留。"
 
@@ -34,7 +35,7 @@ class BookmarkWindow:
         self.recognition_profile = RecognitionPreferences(settings, settings_path)
         self.root._reduce_motion = self.recognition_profile.reduce_motion
         if getattr(root, "_pdf_session_cache", None) is None:
-            root._pdf_session_cache = SessionCache(max_bytes=40 * 1024 * 1024)
+            root._pdf_session_cache = SessionCache(max_bytes=WORKSPACE_CACHE_BYTES)
         self.session_cache = root._pdf_session_cache
         self.theme = tk.StringVar(master=root, value=settings["theme"])
         self.ui_scale = tk.IntVar(master=root, value=settings["ui_scale"])
@@ -173,7 +174,8 @@ class BookmarkWindow:
                                             use_for_write=self._library_write)
         self.workspace_tabs = ttk.Notebook(self.book_dock.host, style="WorkspaceBody.TNotebook", takefocus=False)
         self.book_dock.content = self.workspace_tabs
-        self.workspace_tabs.place(x=0, y=0)
+        # BookDock places both layers at the first real client size. Mapping
+        # a requested-size notebook early would restore drafts in a smaller viewport.
         nav = self._navigation = ttk.Frame(self.root, style="Toolbar.TFrame", padding=(12, 3))
         self._resize_tag = f"BookmarkClient{id(self)}"
         self.root.bindtags((self._resize_tag, *self.root.bindtags()))
@@ -189,12 +191,15 @@ class BookmarkWindow:
         self.recognition_settings = SettingsHost(self.workspace_tabs, self.recognition_profile,
                                                  self._recognition_defaults_changed)
         self.library_button = ttk.Button(nav, text="书籍工作区", command=self.book_workspace.toggle,
-                                         style="Bar.Disclosure.TButton")
+                                         style="Shelf.TButton")
         self.library_button.grid(row=0, column=0, padx=(0, 8))
         self.book_dock.focus_anchor = self.library_button
         self.book_workspace.visibility_changed = self._display_workspace_selection
         self._build_menus(nav)
         nav.columnconfigure(7, weight=1)
+        self.tool_finder = ttk.Button(nav, text="搜索目录工具", command=self._find_tool, style="Finder.TButton")
+        self.tool_finder.grid(row=0, column=7, padx=6)
+        add_tooltip(self.tool_finder, "搜索生成目录、核对页码、迁移书签、导出和书单工具。")
         self.settings_button = ttk.Button(nav, text="设置", command=self._open_global_settings,
                                           style="Settings.Navigation.TButton")
         self.settings_button.grid(row=0, column=8, padx=2)
@@ -211,12 +216,13 @@ class BookmarkWindow:
         self.file_path_menu.add_command(label="复制 PDF 完整路径", command=self._copy_current_path)
         self.file_path_menu.add_command(label="打开所在文件夹", command=self._open_current_folder)
         self.file_path_button.configure(menu=self.file_path_menu)
-        self.queue_toggle = ttk.Button(header, text="文件队列", style="Disclosure.TButton",
+        self.queue_toggle = ttk.Button(header, text="文件队列", style="Write.Disclosure.TButton",
                                        command=self._toggle_solo_queue)
         self.queue_toggle.grid(row=0, column=2, padx=(4, 0))
         self.queue_toggle.grid_remove()
         self.file_path_button.grid_configure(column=3)
-        self.queue_back = ttk.Button(header, text="返回目录工作台", command=lambda: self._select_workspace(self.editor_page))
+        self.queue_back = ttk.Button(header, text="返回目录工作台", style="Document.TButton",
+                                     command=lambda: self._select_workspace(self.editor_page))
         self.queue_back.grid(row=0, column=4, padx=(6, 0))
         self._current_file_tip = add_tooltip(self.file_path_button, self.file_detail.get())
         self._current_book_tip = add_tooltip(self.current_book_label, self.file_detail.get())
@@ -293,7 +299,7 @@ class BookmarkWindow:
         actions.pack(fill="x")
         actions.columnconfigure(1, weight=1)
         self.write_options_button = ttk.Button(actions, text="写入设置", command=self._toggle_write_options,
-                                               style="Disclosure.TButton")
+                                               style="Bar.Disclosure.TButton")
         self.write_options_button.grid(row=0, column=0, padx=(0, 10))
         add_tooltip(self.write_options_button, "展开已有书签策略、备份和清理选项；收起不改变当前设置。")
         ttk.Label(actions, textvariable=self.status, width=1, wraplength=410, justify="left",
@@ -420,7 +426,7 @@ class BookmarkWindow:
                                     anchor="w", style="PaperHeading.TLabel")
         preview_heading.pack(fill="x", pady=(0, 5))
         self._preview_heading_tip = add_tooltip(preview_heading, "选择书签查看对应原页。")
-        page_tools = ttk.Frame(page, padding=(6, 3), style="Toolbar.TFrame")
+        page_tools = ttk.Frame(page, padding=(6, 3), style="BarInset.TFrame")
         page_tools.pack(side="bottom", fill="x", pady=(4, 0))
         zoom_group = ttk.Frame(page_tools, style="Zoom.TFrame", padding=2)
         zoom_group.pack(side="left")
@@ -533,6 +539,11 @@ class BookmarkWindow:
                 and self.editor is not None and not self.editor.closed):
             return self.editor
         return None
+
+    def _find_tool(self):
+        editor = self._active_editor()
+        if editor is not None:
+            editor.open_outline_tools()
 
     def _fit_navigation(self, event):
         if event.height != getattr(self, "_navigation_height", 0):
@@ -953,12 +964,16 @@ class BookmarkWindow:
                 self.root.after_cancel(self._resize_after)
             self._layout_workspace()
             return
+        if not self._resize_count:
+            self._resize_started = monotonic()
         self._resize_count += 1
         # A busy Tk loop can deliver a stale timer just after a new size.
         # Restart it on input, but keep painting during a sustained drag.
         if self._resize_after is not None:
             self.root.after_cancel(self._resize_after)
-        if self._resize_count >= 3:
+        # A burst of queued sizes needs only its latest extent. During a
+        # slower live drag still paint intermediate frames instead of waiting for release.
+        if self._resize_count >= 3 and monotonic() - self._resize_started >= .030:
             self._layout_workspace()
         else:
             # Start the quiet interval after queued input, not before a slow
@@ -966,7 +981,7 @@ class BookmarkWindow:
             self._resize_after = self.root.after_idle(self._arm_resize_timer)
 
     def _arm_resize_timer(self):
-        self._resize_after = self.root.after(24, self._layout_workspace)
+        self._resize_after = self.root.after(16, self._layout_workspace)
 
     def _layout_workspace(self):
         self._resize_after = None
@@ -1017,7 +1032,7 @@ class BookmarkWindow:
 
     @staticmethod
     def _scrollers(parent, widget, *, on_scroll=None):
-        frame = ttk.Frame(parent)
+        frame = ttk.Frame(parent, style="Paper.TFrame")
         frame.pack(fill="both", expand=True)
         vertical = ttk.Scrollbar(frame, orient="vertical", command=widget.yview)
         horizontal = ttk.Scrollbar(frame, orient="horizontal", command=widget.xview)
@@ -1113,6 +1128,10 @@ class BookmarkWindow:
         self.library_button.state(["selected"] if shelf_open else ["!selected"])
         selected = self.workspace_tabs.select()
         self.settings_button.state(["selected"] if selected == str(self.recognition_settings.page) else ["!selected"])
+        if selected == str(self.editor_page):
+            self.tool_finder.grid()
+        else:
+            self.tool_finder.grid_remove()
 
     def _editor_closed(self):
         if not self._closing_app and not self.closed and self._empty_after is None:

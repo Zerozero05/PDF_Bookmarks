@@ -29,6 +29,20 @@ class UpdatePackagingTests(PackagingFixture, unittest.TestCase):
                 self.assertEqual(record["size"], len(content))
                 self.assertEqual(record["sha256"], hashlib.sha256(content).hexdigest())
 
+    def test_update_notes_only_include_the_current_version_body(self):
+        self.sources.append("CHANGELOG.md")
+        (self.root / "CHANGELOG.md").write_text(
+            '## v1.4.10 · Newer\n\nUnrelated\n\n'
+            '<a name="current"></a>\n\n## v1.4.1 · Current\n\n'
+            '1. 书单改进。\n\n2. 校对改进。\n\n'
+            '<a name="previous"></a>\n\n## v1.4.0 · Older\n\nUnrelated\n',
+            encoding="utf-8",
+        )
+        self.package()
+        output = self.root / "artifacts" / "update-manifest.json"
+        manifest = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["release_notes"], "1. 书单改进。\n\n2. 校对改进。")
+
     def test_release_manifest_uses_version_and_exact_asset_digests(self):
         self.package()
         output = self.root / "artifacts"

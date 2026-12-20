@@ -285,6 +285,7 @@ class SettingsPage(ttk.Frame):
         self.save_button.pack(side="right")
         ttk.Button(actions, text="取消", command=lambda: self.on_finish(False)).pack(side="right", padx=(0, 8))
         self._size_after = None
+        self._label_column = None
         self.bind("<Configure>", self._queue_fit)
         self.tabs.bind("<<NotebookTabChanged>>", self._queue_fit)
         self.tabs.bind("<<NotebookTabChanged>>", self._status_changed, add="+")
@@ -347,15 +348,19 @@ class SettingsPage(ttk.Frame):
         width = min(self.winfo_width() - margin, max(740, column * 5))
         if int(self.body.place_info().get("width") or 0) != width:
             self.body.place_configure(width=max(1, width))
-        for pane in self.pages.values():
-            pane.columnconfigure(0, minsize=column)
+        if column != self._label_column:
+            self._label_column = column
+            for pane in self.pages.values():
+                pane.columnconfigure(0, minsize=column)
         current = self.tabs.nametowidget(self.tabs.select())
         if current.winfo_width() > 48:
             note = self.notes[current]
             available = max(100, current.winfo_width() - 52)
             if self.winfo_pixels(note.cget("wraplength")) != available:
                 note.configure(wraplength=available)
-        self.notice.configure(wraplength=max(100, width - 6))
+        wrap = max(100, width - 6)
+        if self.winfo_pixels(self.notice.cget("wraplength")) != wrap:
+            self.notice.configure(wraplength=wrap)
         height = current.winfo_reqheight()
         if self.winfo_pixels(self.tabs.cget("height") or 0) != height:
             self.tabs.configure(height=height)

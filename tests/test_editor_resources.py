@@ -54,6 +54,19 @@ class EditorResourceTests(unittest.TestCase):
         self.assertIsNone(self.editor._photo)
         self.assertEqual(len(self.editor.history._states), 0)
 
+    def test_closing_review_releases_tk_resources_before_the_next_worker_job(self):
+        from review_dialogs import show_vision_request
+        with pymupdf.open(self.pdf) as document:
+            png = document[0].get_pixmap().tobytes("png")
+        window = show_vision_request(self.editor.window, 1, png, "example.invalid", "test", self.fail)
+        status, image = str(window.status), str(window.thumbnail)
+        self.assertTrue(self.root.getvar(status))
+        self.assertIn(image, self.root.image_names())
+        window.destroy()
+        # A closed review may still be registered when its replacement starts.
+        self.assertFalse(self.root.tk.call("info", "exists", status))
+        self.assertNotIn(image, self.root.image_names())
+
     def test_closed_editor_is_released_while_shared_root_and_executor_live(self):
         reference = weakref.ref(self.editor)
         self.editor.close()

@@ -210,4 +210,8 @@ def render_page(pdf_path, pdf_page: int, max_width: int = 800, max_height: int =
             raise ValueError("PDF 页面尺寸无效。")
         scale = min(max_scale, (max_width - 0.5) / page.rect.width, (max_height - 0.5) / page.rect.height)
         pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csRGB, alpha=False)
-        return pixmap.tobytes("png")
+        png = pixmap.tobytes("png")
+    # This worker opens a fresh document for each uncached page. Retaining
+    # its decoded scans in MuPDF duplicates the bounded PNG preview cache.
+    pymupdf.TOOLS.store_shrink(100)
+    return png

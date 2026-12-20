@@ -36,6 +36,7 @@ class EditorBatchSourceTests(unittest.TestCase):
         before = self.snapshot()
         prior_count = len(self.editor.history._states)
         window = self.editor.batch_titles()
+        variable_names = [str(var) for var in window.form_vars.values()]
         window.form_vars["find"].set("基本概念")
         window.form_vars["replace"].set("基本定义")
         window.preview_button.invoke()
@@ -43,6 +44,8 @@ class EditorBatchSourceTests(unittest.TestCase):
         self.assertEqual([change.index for change in window.changes], [1, 3])
         window.apply_button.invoke()
         self.assertFalse(window.winfo_exists())
+        for name in variable_names:
+            self.assertFalse(self.root.tk.call("info", "exists", name))
         after = self.snapshot()
         for index in (0, 2):
             self.assertEqual(after["entries"][index], before["entries"][index])

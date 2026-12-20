@@ -33,25 +33,55 @@ def fit_text(text, font, width):
     return text[:low] + "…"
 
 
+_OPEN_FOR_CLOSE = {"）": "（", ")": "(", "】": "【", "]": "[", "》": "《"}
+_BOOK_CLOSERS = "".join(_OPEN_FOR_CLOSE)
+
+
 def fit_book_title(title, font, width, prefix_length=0):
     """Keep the distinguishing part of similar titles visible, e.g. the volume number."""
     clipped = fit_text(title, font, width)
-    if not prefix_length or clipped == title or len(clipped) > prefix_length + 2:
+    if not prefix_length or clipped == title:
         return clipped
-    start = min(prefix_length, len(title) - 1)
-    while start > 0 and title[start - 1].isdigit():
+    pivot = min(prefix_length, len(title) - 1)
+    # Keep a short parenthesised volume intact if there is room for the title too.
+    if title[-1] in _OPEN_FOR_CLOSE:
+        left = title.rfind(_OPEN_FOR_CLOSE[title[-1]], 0, pivot)
+        if left > 0:
+            suffix = title[left:]
+            room = width - font.measure(suffix)
+            if font.measure(title[0] + "…") <= room:
+                return fit_text(title, font, room) + suffix
+    visible = len(clipped) - 1
+    if visible > prefix_length and not (title[visible - 1].isdigit() and title[visible].isdigit()):
+        return clipped
+    if pivot and title[pivot] in _BOOK_CLOSERS:
+        pivot -= 1
+    # In very little space, prefer “31卷” or “II” to punctuation or zero padding.
+    start = pivot
+    roman = "IVXLCDM"
+    while start > max(0, pivot - 3):
+        prev = title[start - 1]
+        if not (prev.isdigit() or (prev in roman and title[pivot] in roman)):
+            break
         start -= 1
-    if start and title[start - 1] == "第":
+    if start and title[start - 1].isdigit():
+        while start < pivot and title[start] == "0":
+            start += 1
+    elif start and title[start - 1] == "第" and font.measure(title[0] + "…" + title[start - 1:]) <= width:
         start -= 1
-    if not start:
-        return clipped
-    fragment = title[start:start + 5].strip()
-    while fragment and font.measure("…" + fragment) > width:
-        fragment = fragment[:-1]
-    if not fragment:
-        return clipped
-    head = fit_text(title, font, width - font.measure(fragment))
-    return head + fragment if font.measure(head + fragment) <= width else "…" + fragment
+    end = min(len(title), start + 5)
+    if start == pivot and len(title) - pivot > 3 and title[pivot].isalpha():
+        end = pivot + 1
+    while start < end:
+        fragment = title[start:end].rstrip(_BOOK_CLOSERS).strip()
+        if fragment and font.measure("…" + fragment) <= width:
+            head = fit_text(title, font, width - font.measure(fragment))
+            return head + fragment if font.measure(head + fragment) <= width else "…" + fragment
+        if end > pivot + 1:
+            end -= 1
+        else:
+            start += 1
+    return clipped
 
 
 def visible_cells(tree, column):
@@ -206,7 +236,7 @@ class PaneMemory:
         self._bindings.clear()
 
 
-def wrap_controls(parent, groups, *, padding=0, style="TFrame"):
+def wrap_controls(parent, groups, *, padding=0, style="TFrame", spread=False):
     """Keep related controls together, reflowing only when a group changes rows."""
     lines = [ttk.Frame(parent, style=style) for _ in groups]
     for line in lines:
@@ -237,9 +267,10 @@ def wrap_controls(parent, groups, *, padding=0, style="TFrame"):
         for index, (control, row) in enumerate(zip(groups, positions)):
             control.pack_forget()
             gap = 4 if index and positions[index - 1] == row else 0
-            control.pack(in_=lines[row], side="left", padx=(gap, 0))
+            side = "right" if spread and gap and index == len(positions) - 1 else "left"
+            control.pack(in_=lines[row], side=side, padx=(gap, 0))
         for index in range(positions[-1] + 1):
-            lines[index].pack(anchor="w", pady=(2 if index else 0, 0))
+            lines[index].pack(anchor="w", fill="x" if spread else "none", pady=(2 if index else 0, 0))
 
     fit()
     parent.bind("<Configure>", fit, add="+")
@@ -291,7 +322,10 @@ class ColumnMemory:
             displayed = tree.cget("columns")
         fixed = sum(tree.column(col, "width") for col in displayed if col != title)
         width = max(tree.column(title, "minwidth"), tree.winfo_width() - fixed - 4)
-        if tree.column(title, "width") > width:
+        # Tk leaves unused space when displaycolumns changes without a
+        # resize. Reclaim it on explicit fits, leaving live drags to ttk.
+        current = tree.column(title, "width")
+        if current > width or (_event is None and current < width):
             tree.column(title, width=width)
 
     def _press(self, event):

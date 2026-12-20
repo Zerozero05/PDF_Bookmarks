@@ -2,6 +2,7 @@
 from collections import defaultdict, deque
 from os.path import commonprefix
 from contextlib import nullcontext
+from itertools import zip_longest
 import json
 import multiprocessing
 import sqlite3
@@ -16,6 +17,23 @@ from gui_support import dropped_pairs
 from session_cache import document_path, pdf_identity
 from ui_layout import citation_parts, fit_book_title, menu_group, visible_cells
 from ui_theme import DetailTransition, add_tooltip, book_status_icons
+
+
+def _book_suffixes(paths):
+    """Prefer a short citation or the nearest directory that identifies each copy."""
+    parts = []
+    for path in paths:
+        author, year, _ = citation_parts(path.stem)
+        parts.append((year, author, *reversed(path.parent.parts)))
+    distinct = []
+    for labels in zip_longest(*parts, fillvalue=""):
+        count = len(set(labels))
+        if count == len(paths) and all(labels):
+            return labels
+        if count > 1:
+            distinct.append(labels)
+    return [" ".join(column[i] for column in distinct if column[i]) or path.parent.name or path.drive
+            for i, path in enumerate(paths)]
 
 
 def _status_group(state):
@@ -52,6 +70,7 @@ class BookWorkspace:
         self._search_terms = ()
         self._fit_titles_after = None
         self._fitted_titles = {}
+        self._fitted_view = self._marker_box = self._metrics_key = None
         self._prefix_lengths = {}
         self._name_variants = {}
         self._state_chars = 3
@@ -117,7 +136,6 @@ class BookWorkspace:
         self.search_entry = ttk.Entry(list_area, textvariable=self.search_text, width=1)
         self.search_entry.grid(row=0, sticky="ew", padx=(12, 0), pady=(0, 6))
         self.search_entry.grid_remove()
-        add_tooltip(self.search_entry, "输入书名、文件夹或状态，多个词用空格分开。Enter 进入结果，Esc 返回书单。")
         self._search_trace = self.search_text.trace_add("write", self._queue_search)
         self.search_entry.bind("<Return>", self._enter_results)
         self.search_entry.bind("<KP_Enter>", self._enter_results)
@@ -154,9 +172,17 @@ class BookWorkspace:
         self.tree.bind("<Configure>", self._fit_book_columns)
         self.tree.bind("<Map>", lambda _event: self._mark_selection(), add="+")
         scroll = ttk.Scrollbar(table, command=self.tree.yview)
+        visible_start = 0.0
+
         def show_scroll(first, last):
+            nonlocal visible_start
+            first = float(first)
+            if first != visible_start:
+                visible_start = first
+                self._search_tip.hide()
+                self._clear_pointer()
             scroll.set(first, last)
-            needed = float(first) > 0 or float(last) < 1
+            needed = first > 0 or float(last) < 1
             if needed != bool(scroll.winfo_manager()):
                 if needed:
                     scroll.grid(row=0, column=1, sticky="ns")
@@ -178,7 +204,15 @@ class BookWorkspace:
         self._empty_hint.pack(pady=(3, 0))
         self._reset_search = ttk.Button(invitation, text="清除查找", command=self._close_search,
                                         style="Secondary.TButton")
-        self._book_tip = add_tooltip(self.tree, "")
+
+        def view_is_current():
+            # A timer can run after yview changes but before Tk reports the new scroll position.
+            return self.tree.yview()[0] == visible_start
+
+        self._search_tip = add_tooltip(
+            self.search_entry, "输入书名、文件夹或状态，多个词用空格分开。Enter 进入结果，Esc 返回书单。",
+            show_if=view_is_current)
+        self._book_tip = add_tooltip(self.tree, "", show_if=view_is_current)
         self.tree.bind("<Motion>", self._book_at_pointer, add="+")
         for sequence in ("<Leave>", "<MouseWheel>", "<KeyPress>"):
             self.tree.bind(sequence, self._clear_pointer, add="+")
@@ -238,6 +272,11 @@ class BookWorkspace:
     def _set_book_metrics(self, _event=None):
         style = ttk.Style(self.tree)
         font = style.lookup("Treeview", "font") or "TkDefaultFont"
+        metrics = (style.theme_use(), font, self.tree.tk.call("font", "actual", font),
+                   style.lookup("BookList.Treeview", "rowheight"))
+        if self._metrics_key == metrics:
+            return
+        self._metrics_key = metrics
         self._book_font = tkfont.nametofont(font, root=self.tree)
         self._current_font = self._book_font
         self._icon_width = 0
@@ -249,12 +288,13 @@ class BookWorkspace:
             self._status_icons = icons
             self._icon_width = icons["book_neutral"].width()
         self._fitted_titles.clear()
+        self._fitted_view = None
         self._size_state_column()
 
     def _size_state_column(self):
         status_width = self._current_font.measure("书" * self._state_chars) + self._icon_width + 8
         self.tree.column("state", width=status_width, minwidth=status_width)
-        self._table_threshold = self._book_font.measure("书" * 10 + ".pdf") + status_width + 12
+        self._table_threshold = self._book_font.measure("书" * 14 + ".pdf") + status_width + 12
         if self.tree.winfo_width() > 1:
             self._fit_book_columns()
 
@@ -282,20 +322,25 @@ class BookWorkspace:
         tree = self.tree
         if not tree.winfo_ismapped() or self._empty.winfo_manager():
             return
-        # Font scaling can move the headings without changing the scroll fractions.
+        # A text/tag repaint can call yscrollcommand again without moving
+        # any rows. Avoid another full walk in that case.
+        view = (tree.yview(), tree.column("#0", "width"), tree.winfo_height(), self._compact_list)
+        if self._fitted_view == view:
+            return
+        self._fitted_view = view
         self._mark_selection()
         for iid, cell in visible_cells(tree, "#0"):
             name, _, title, current = self._displayed[iid]
             font = self._current_font if current else self._book_font
             width = cell[2] - 8
             variant = self._name_variants.get(iid)
-            prefix = self._prefix_lengths.get(title, 0)
+            prefix = self._prefix_lengths.get(variant or title, 0)
             signature = (width, self._compact_list, prefix, variant)
             if self._fitted_titles.get(iid) == signature:
                 continue
             self._fitted_titles[iid] = signature
             if variant:
-                value = fit_book_title(variant, font, width, len(title) + 3)
+                value = fit_book_title(variant, font, width, max(prefix, len(title) + 3))
             elif not self._compact_list and font.measure(name) <= width:
                 value = name
             else:
@@ -340,15 +385,19 @@ class BookWorkspace:
             return ()
 
         current = visible_box(str(self.current_book_id)) if self.current_book_id is not None else ()
-        if current:
-            self._current_marker.place(x=2, y=current[1], width=10, height=current[3])
-        else:
-            self._current_marker.place_forget()
+        marker = current[1::2] if current else None
+        if marker != self._marker_box:
+            if marker:
+                self._current_marker.place(x=2, y=marker[0], width=10, height=marker[1])
+            else:
+                self._current_marker.place_forget()
+            self._marker_box = marker
         box = visible_box(self._line_book) if self._line_book else current
         if not box:
-            self._selection_motion.cancel()
-            self._selection_line.place_forget()
-            self._line_position = self._line_target = None
+            if self._line_target is not None:
+                self._selection_motion.cancel()
+                self._selection_line.place_forget()
+                self._line_position = self._line_target = None
             return
         dest, height = box[1] + 3, max(1, min(box[3], self.tree.winfo_height() - box[1]) - 6)
         if self._line_target == (dest, height):
@@ -429,6 +478,7 @@ class BookWorkspace:
                 if prior and prior[0] in self.tree.get_children():
                     self._saved_selection = prior[0]
                     self.tree.selection_set(prior[0])
+                    self.tree.focus(prior[0])
                     self.tree.see(prior[0])
         except (OSError, sqlite3.Error) as error:
             self.report(f"书单无法打开：{error}")
@@ -504,6 +554,8 @@ class BookWorkspace:
             self.report(f"未能记住所选书籍：{error}")
 
     def _use_selection(self, _event=None):
+        if self._search_after is not None:
+            self._apply_search()
         selection = self.tree.selection()
         if len(selection) == 1:
             self.open_book()
@@ -614,6 +666,7 @@ class BookWorkspace:
         if (terms or scope != "全部书籍") and self._unfiltered_view is None:
             self._unfiltered_view = (self.tree.selection(), self.tree.focus(), self.tree.yview()[0])
         self._search_terms = terms
+        self._fitted_view = None
         previous = self.tree.get_children()
         if terms or scope != "全部书籍":
             visible = []
@@ -631,29 +684,25 @@ class BookWorkspace:
             groups[title].append(iid)
             if status != "载入目录中":
                 chars = max(chars, len(status))
-        # Neighbours in sorted order have the longest common prefix. Keep display order intact.
-        titles = sorted(groups)
+        self._name_variants = {}
+        titles = []
+        for title, ids in groups.items():
+            if len(ids) == 1:
+                titles.append(title)
+                continue
+            paths = [Path(self.rows[i]["pdf"]) for i in ids]
+            for iid, label in zip(ids, _book_suffixes(paths)):
+                variant = f"{title} · {label}"
+                self._name_variants[iid] = variant
+                titles.append(variant)
+        # Include the suffix when looking for the first distinguishing character.
+        titles.sort()
         self._prefix_lengths = {}
         for first, second in zip(titles, titles[1:]):
-            if first[:4] == second[:4]:
+            if first[:1] == second[:1]:
                 length = len(commonprefix((first, second)))
                 self._prefix_lengths[first] = max(length, self._prefix_lengths.get(first, 0))
                 self._prefix_lengths[second] = length
-        self._name_variants = {}
-        for title, ids in groups.items():
-            if len(ids) > 1:
-                paths = [Path(self.rows[i]["pdf"]) for i in ids]
-                citations = [citation_parts(p.stem)[:2] for p in paths]
-                years = {year for _, year in citations}
-                authors = {author for author, _ in citations}
-                for iid, path, (author, year) in zip(ids, paths, citations):
-                    if len(years) == len(ids) and year:
-                        label = year
-                    elif len(authors) == len(ids) and author:
-                        label = author
-                    else:
-                        label = path.parent.name or path.drive
-                    self._name_variants[iid] = f"{title} · {label}"
         if chars != self._state_chars:
             self._state_chars = chars
             self._size_state_column()
@@ -749,13 +798,16 @@ class BookWorkspace:
             if r["id"] in active_ids:
                 state = state if state in ("排队中", "已取消") else "识别中"
             elif state in ("待处理", "待校对"):
-                # A review update must not conceal a running or failed write.
+                # A verified write and unfinished manual checks can both be true.
+                # Keep the latter in details without losing the book from 已完成.
+                live_review = self.live.get((r["id"], "review"))
                 if writing and (writing.endswith("中") or "失败" in writing):
                     state = writing
+                elif writing == "已写入" and live_review not in ("识别中", "载入目录中"):
+                    state = writing
                 else:
-                    state = (self.live.get((r['id'], "review"))
-                             or (review if writing == "待补目录" and review else writing) or review
-                             or ("已登记" if state == "待处理" else state))
+                    state = (live_review or (review if writing == "待补目录" and review else writing)
+                             or review or ("已登记" if state == "待处理" else state))
             elif "失败" in state:
                 state = "任务失败"
             elif "中断" in state:
@@ -769,16 +821,15 @@ class BookWorkspace:
                     self._clear_pointer()
                 label = "载入中" if state == "载入目录中" else state
                 title = values[2] if self._compact_list else values[0]
-                if iid not in self._displayed:
-                    self.tree.insert("", "end", iid=iid, text=title, values=(path.name, label))
-                else:
-                    self.tree.item(iid, values=(path.name, label))
                 tags = [_status_tag(state)]
                 if current:
                     tags.append("active_book")
                 if "失败" in state or "中断" in state:
                     tags.append("file_error")
-                self.tree.item(iid, tags=tags)
+                if iid not in self._displayed:
+                    self.tree.insert("", "end", iid=iid, text=title, values=(path.name, label), tags=tags)
+                else:
+                    self.tree.item(iid, values=(path.name, label), tags=tags)
             self._displayed[iid] = values
         self._apply_search()
 
@@ -896,7 +947,8 @@ class BookWorkspace:
             if not set(added).issubset(self.tree.get_children()):
                 self._close_search(return_focus=False)
             self.tree.selection_set(added)
-            self.tree.see(str(ids[0]))
+            self.tree.focus(added[0])
+            self.tree.see(added[0])
         return bool(ids)
 
     def _on_drop(self, event):
@@ -1031,7 +1083,8 @@ class BookWorkspace:
             if not books:
                 messagebox.showinfo("AI 目录页", "\n".join(lines), parent=self.window)
                 return
-            if any(b["reuse_count"] < b["last"] - b["first"] + 1 for b in books if b["mode"] != LOCAL):
+            sending = [b for b in books if b["mode"] != LOCAL and b["reuse_count"] < b["last"] - b["first"] + 1]
+            if sending:
                 try:
                     credentials = self.profile.credentials()
                 except (ValueError, OSError):
@@ -1039,11 +1092,16 @@ class BookWorkspace:
                 if not credentials or not credentials[2]:
                     self.open_settings("service", lambda: self.start(restart_ai=restart_ai))
                     return
-            payload = "仅发送清单中列出的待识别页图。"
-            if any(b["mode"] == REVIEW for b in ai):
-                payload += "复核任务还会发送相关目录条目的标题、层级和页码。"
-            if not messagebox.askyesno("发送所选目录页", f"服务：{credentials[0]}\n模型：{credentials[1]}\n"
-                    + "\n".join(lines) + f"\n\n{payload}可能产生 API 费用。继续？", parent=self.window):
+                title = "发送所选目录页"
+                lines.insert(0, f"服务：{credentials[0]}\n模型：{credentials[1]}")
+                payload = "仅发送清单中列出的待识别页图。"
+                if any(b["mode"] == REVIEW for b in sending):
+                    payload += "复核任务还会发送相关目录条目的标题、层级和页码。"
+                lines.append(f"\n{payload}可能产生 API 费用。继续？")
+            else:
+                title = "在本机处理"
+                lines.append(f"\n将在本机处理 {len(books)} 本书，本次不发送书页。继续？")
+            if not messagebox.askyesno(title, "\n".join(lines), parent=self.window):
                 return
         from ai_checkpoints import book_lock
         blocked = []
@@ -1169,33 +1227,41 @@ class BookWorkspace:
             pdf=document_path(b["pdf"])
             if not pdf.is_file():
                 raise ValueError("PDF 已移动，请重新添加。")
+            associated = document_path(b["toc"]) if b["toc"] else pdf.with_suffix(".toc.json")
             if result:
                 try:
+                    # The former JSON can still exist after the book is linked to another one.
                     if (list(pdf_identity(pdf)) != result["identity"] or result["toc_identity"] and
-                            list(pdf_identity(result["toc"])) != result["toc_identity"]):
+                            list(pdf_identity(associated)) != result["toc_identity"]):
                         result = None
                 except OSError:
                     result = None
-            same=e.draft is not None and document_path(e.draft.pdf_path)==pdf
-            if same and not result and e._draft_identity == pdf_identity(pdf)[1:]:
-                self.set_current_book(b["id"])
-                return
-            resume=e.store is not None and e.store.exists(pdf)
+            same = (e.draft is not None and document_path(e.draft.pdf_path) == pdf
+                    and e._draft_identity == pdf_identity(pdf)[1:])
+            # An open draft can be newer than the autosave, or have no autosave at all.
+            resume = same or (e.store is not None and e.store.exists(pdf))
             if resume and result:
-                answer=messagebox.askyesnocancel("打开校对","是：继续上次校对。\n否：载入工作区识别结果作为当前草稿。",parent=self.window)
+                answer = messagebox.askyesnocancel("打开校对",
+                    "继续校对原草稿？\n选择“否”将用书单的识别结果替换当前草稿。", default="yes", parent=self.window)
                 if answer is None:
                     return
-                resume=answer
-            if same and resume and not e._apply_auto(report=True):
-                return
-            if not (same and resume):
+                resume = answer
+            has_catalog = associated.is_file()
+            if same and resume:
+                if not e._apply_auto(report=True):
+                    return
+            else:
+                if not (has_catalog or resume or result) and associated != pdf.with_suffix(".toc.json"):
+                    if not messagebox.askokcancel("找不到关联目录",
+                            f"指定的目录 JSON 无法访问。\n{associated}\n\n仅打开《{pdf.name}》？取消可留在当前书。",
+                            default="cancel", parent=self.window):
+                        return
                 if not e._set_pdf(pdf, book_id=b["id"]):
                     return
                 if e._import_after is not None:
                     e.window.after_cancel(e._import_after)
                     e._import_after = None
-                associated = Path(b["toc"]) if b["toc"] else pdf.with_suffix(".toc.json")
-                e.json.set(str(associated) if associated.is_file() else "")
+                e.json.set(str(associated) if has_catalog else "")
                 e.mode = "edit" if e.json.get() else "generate"
                 e.source_tabs.select(1 if e.mode == "edit" else 0)
                 if not resume:
@@ -1209,7 +1275,7 @@ class BookWorkspace:
                 elif result:
                     e._restore_model(result["draft"])
                     draft = e.draft
-                    e._loaded_json=Path(result["toc"]) if result["toc"] else None
+                    e._loaded_json = associated if result["toc_identity"] else None
                     if draft.source_titles:
                         e._numbering_sources={id(entry):[entry,src,entry.title,entry.level] for entry,src in zip(e.draft.entries,draft.source_titles)}
                         e._change_section_titles()
@@ -1218,10 +1284,19 @@ class BookWorkspace:
                     e._refresh()
                     e._update_save_location()
                     e._schedule_draft()
-                elif associated.is_file():
+                elif has_catalog:
                     e.import_json()
                 else:
                     e.open_pdf_bookmarks(automatic=True)
+            if resume and e._loaded_json:
+                original = document_path(e._loaded_json)
+                if not result and has_catalog and original != associated and messagebox.askyesno(
+                        "书单关联的目录已更换", f"改用《{associated.name}》替换当前校对草稿？\n"
+                        f"选择“否”将继续校对《{original.name}》。", default="no", parent=self.window):
+                    e.json.set(str(associated))
+                    e.import_json()
+                elif not same:
+                    e.json.set(str(original))
             e._book_id = b["id"]
             self.set_current_book(e._book_id)
             if e.embedded:

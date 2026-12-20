@@ -13,6 +13,10 @@ import sys
 from threading import RLock
 
 
+# One shared in-memory budget for all views of the same desktop window.
+WORKSPACE_CACHE_BYTES = 32 * 1024 * 1024
+
+
 def document_path(path):
     """Use a lexical absolute path, retaining the final symlink for the writer's checks."""
     return Path(os.path.abspath(os.path.expanduser(os.fspath(path))))

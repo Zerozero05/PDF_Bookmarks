@@ -183,14 +183,101 @@ class VisualConsistencyTests(unittest.TestCase):
         scrollbar.set(.2, .8)
         self.assertFalse(scrollbar.instate(("disabled",)))
 
-    def test_theme_images_stop_growing_once_the_three_palettes_have_been_used(self):
+    def test_workbench_symbols_status_shapes_and_selection_contrast(self):
         for theme in ui_theme.PALETTES:
-            ui_theme.apply_theme(self.root, theme)
-        warmed = set(self.root.image_names())
-        for _ in range(3):
+            with self.subTest(theme=theme):
+                p = ui_theme.apply_theme(self.root, theme)
+                for fg in ("foreground", "target_ink", "selected_foreground"):
+                    self.assertGreaterEqual(self.contrast(p[fg], p["shelf_selection"]), 7)
+                for role, fill in (("Finder.TButton", "background"), ("Shelf.TButton", "masthead"),
+                                   ("Compare.TButton", "source_tint"), ("Commit.Accent.TButton", "action")):
+                    self.assertGreaterEqual(self.contrast(self.style.lookup(role, "foreground"), p[fill]), 7)
+                icons = ui_theme.book_status_icons(self.root, 20)
+                self.assertEqual({(icon.width(), icon.height()) for icon in icons.values()}, {(14, 20)})
+                masks = {tuple(icon.transparency_get(x, y) for y in range(20) for x in range(14))
+                         for icon in icons.values()}
+                self.assertEqual(len(masks), 5)
+
+    def test_selection_tiles_keep_the_exact_list_and_table_heights_after_rescaling(self):
+        for theme in ui_theme.PALETTES:
+            palette = ui_theme.apply_theme(self.root, theme)
+            images = self.root._pdf_control_images["pdf_" + theme]
+            names = {}
+            for scale in (100, 125, 110, 100):
+                ui_theme.apply_ui_scale(self.root, scale)
+                for style, key in (("BookList.Treeview", "book_selected"),
+                                   ("BookTable.Treeview", "table_selected")):
+                    with self.subTest(theme=theme, scale=scale, style=style):
+                        tile = images[key]
+                        height = int(self.style.lookup(style, "rowheight"))
+                        self.assertEqual(tile.height(), height)
+                        self.assertEqual(str(tile), names.setdefault(key, str(tile)))
+                        for y in (0, 1, height - 2, height - 1):
+                            self.assertEqual(tile.get(20, y), tuple(v // 257 for v in self.rgb(palette["surface"])))
+                        self.assertEqual(tile.get(20, height // 2),
+                                         tuple(v // 257 for v in self.rgb(palette["shelf_selection"])))
+
+    def test_batch_selection_is_quieter_than_the_outline_and_distinct_from_hover(self):
+        books = ttk.Treeview(self.page, style="BookList.Treeview")
+        for theme in ui_theme.PALETTES:
+            with self.subTest(theme=theme):
+                p = ui_theme.apply_theme(self.root, theme)
+                hover = books.tag_configure("book_hover", "background")
+                batch = self.style.lookup("BookList.Treeview", "background", ("selected",))
+                current = self.style.lookup("Review.Treeview", "background", ("selected",))
+                self.assertEqual(self.rgb(batch), self.rgb(p["shelf_selection"]))
+                self.assertLess(self.contrast(hover, p["surface"]), self.contrast(batch, p["surface"]))
+                self.assertGreaterEqual(self.contrast(hover, batch), 1.05)
+                self.assertGreaterEqual(self.contrast(batch, current), 1.15)
+                self.assertGreater(self.contrast(current, p["surface"]), self.contrast(batch, p["surface"]))
+                for ink in ("foreground", "pending", "success", "error"):
+                    self.assertGreaterEqual(self.contrast(p[ink], batch), 7, ink)
+                self.assertGreaterEqual(self.contrast(p["accent"], p["background"]), 3)
+                images = self.root._pdf_control_images["pdf_" + theme]
+                self.assertEqual(images["book_selected"].get(60, 18), tuple(v // 257 for v in self.rgb(batch)))
+
+    def test_source_target_and_ai_keep_independent_readable_colors(self):
+        for theme in ui_theme.PALETTES:
+            with self.subTest(theme=theme):
+                p = ui_theme.apply_theme(self.root, theme)
+                images = self.root._pdf_control_images["pdf_" + theme]
+                backgrounds = [self.style.lookup("Compare.TButton", "background")]
+                for role in ("Source", "Target"):
+                    style = role + ".PageView.TButton"
+                    ink = self.style.lookup(style, "foreground", ("selected",))
+                    tint = self.style.lookup(style, "background", ("selected",))
+                    self.assertEqual(self.rgb(tint), self.rgb(self.style.lookup(role + ".Diff.TLabel", "background")))
+                    self.assertEqual(self.rgb(ink), self.rgb(self.style.lookup(role + ".Diff.TLabel", "foreground")))
+                    self.assertEqual(images["Pdf" + role + "Page.line"].get(1, 1),
+                                     tuple(v // 257 for v in self.rgb(ink)))
+                    backgrounds.append(tint)
+                self.assertEqual(len({self.rgb(color) for color in backgrounds}), 3)
+                self.assertEqual(images["ai_tint", "ai_tint", 1, 7, "masthead"].get(20, 10),
+                                 tuple(v // 257 for v in self.rgb(backgrounds[0])))
+                for states in ((), ("active",), ("pressed",), ("focus",)):
+                    for role in ("Compare.TButton", "Secondary.TButton"):
+                        fg = self.style.lookup(role, "foreground", states)
+                        bg = self.style.lookup(role, "background", states)
+                        self.assertGreaterEqual(self.contrast(fg, bg), 7, (role, states))
+                self.assertGreaterEqual(self.contrast(p["ribbon"], p["review_bar"]), 3)
+                self.assertTrue(images["bookmark"].transparency_get(5, 25))
+                self.assertFalse(images["bookmark"].transparency_get(0, 25))
+
+    def test_theme_images_stop_growing_once_the_three_palettes_have_been_used(self):
+        counts = set()
+        for height in (19, 25, 19):
             for theme in ui_theme.PALETTES:
                 ui_theme.apply_theme(self.root, theme)
-                self.assertEqual(set(self.root.image_names()), warmed)
+                icons = ui_theme.book_status_icons(self.root, height)
+                self.assertEqual({icon.height() for icon in icons.values()}, {height})
+            warmed = set(self.root.image_names())
+            counts.add(len(warmed))
+            self.assertEqual(len(counts), 1)
+            for _ in range(3):
+                for theme in ui_theme.PALETTES:
+                    ui_theme.apply_theme(self.root, theme)
+                    icons = ui_theme.book_status_icons(self.root, height)
+                    self.assertEqual(set(self.root.image_names()), warmed)
 
     def test_review_motion_stops_on_hide_and_respects_reduced_motion(self):
         bar = ui_theme.ReviewProgressbar(self.root)

@@ -58,6 +58,10 @@ class ReviewWindow(tk.Toplevel):
             variable.trace_remove(mode, token)
         self._variable_traces.clear()
         super().destroy()
+        # Closed windows can outlive their widgets. Drop Tk handles on the UI
+        # thread now, before a PDF worker runs the next collection.
+        self.status = self.thumbnail = None
+        self.form_vars = self.override_protected = None
 
     def table(self, columns):
         """Columns are (key, heading, width); full text is also in the detail."""

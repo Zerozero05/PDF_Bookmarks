@@ -303,12 +303,47 @@ class BookWorkspaceTests(unittest.TestCase):
         with patch("book_workspace_ui.messagebox.askyesno", return_value=True) as confirm:
             ui.start()
         self.assertIn("仅在本机整理", confirm.call_args.args[1])
+        self.assertNotIn("可能产生 API 费用", confirm.call_args.args[1])
+        self.assertNotIn("发送所选目录页", confirm.call_args.args[0])
         book, token, credentials = ui.pending.popleft()
         self.assertFalse(credentials[2])
         with patch("vision_review.read_region") as api:
             worker(self.path, book, token, credentials)
             api.assert_not_called()
         self.assertEqual(ui.db.execute("SELECT status FROM books").fetchone()[0], "待校对")
+
+    def test_mixed_batch_does_not_ask_to_send_skipped_ai_jobs(self):
+        from collections import deque
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from book_workspace_ui import BookWorkspace
+
+        ui = BookWorkspace.__new__(BookWorkspace)
+        ui.registry = BookRegistry(self.path)
+        self.addCleanup(ui.registry.close)
+        ui.path, ui.window = self.path, None
+        ui.profile = SimpleNamespace(base="https://fixture.example/v1", model="test", open_bookmarks=True,
+                                     credentials=Mock(side_effect=AssertionError("unnecessary credential access")))
+        ui.running, ui.pending, ui.timer = {}, deque(), 1
+        local = self.pdf.with_name("本地.pdf")
+        local.write_bytes(self.pdf.read_bytes())
+        local_id, = ui.registry.add([(local, None)], "auto")
+        ui.selected = lambda: [dict(self.book, first=3, last=4), dict(self.book, id=local_id, pdf=str(local), mode=LOCAL)]
+        with patch("book_workspace_ui.messagebox.askyesno", return_value=True) as confirm:
+            ui.start()
+        self.assertNotIn("发送所选目录页", confirm.call_args.args[0])
+        self.assertNotIn("API 费用", confirm.call_args.args[1])
+        self.assertIn("跳过", confirm.call_args.args[1])
+        self.assertEqual([(b["id"], key) for b, _, key in ui.pending], [(local_id, ())])
+        ui.selected = lambda: [dict(self.book)]
+        ui.profile.credentials = lambda: (ui.profile.base, ui.profile.model, "example-key")
+        with patch("book_workspace_ui.messagebox.askyesno", return_value=False) as confirm:
+            ui.start()
+        self.assertEqual(confirm.call_args.args[0], "发送所选目录页")
+        self.assertIn("发送第 1 页", confirm.call_args.args[1])
+        self.assertIn("可能产生 API 费用", confirm.call_args.args[1])
+        self.assertNotIn("example-key", confirm.call_args.args[1])
+        self.assertEqual(len(ui.pending), 1)
 
     def test_completed_cache_explicit_restart_and_changed_review_inputs(self):
         from book_workspace import REVIEW, recognize
