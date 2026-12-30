@@ -274,6 +274,7 @@ class WorkspaceTabTests(unittest.TestCase):
         self.main._open_editor(from_library=True)
         reopened = self.main.editor
         self.assertEqual(reopened._resume_open.winfo_manager(), "pack")
+        self.assertIn("第 2 项", reopened._resume_open.cget("text"))
         reopened._resume_open.invoke()
         self.assertEqual(reopened.draft.pdf_path, self.pdf)
         self.assertEqual(reopened.tree.selection(), ("1",))
@@ -514,6 +515,35 @@ class WorkspaceTabTests(unittest.TestCase):
         self.spin(lambda: editor._displayed_page == 2)
         self.assertEqual(editor._preview_scale, 1)
 
+    def test_narrow_source_fits_after_sash_release_and_manual_scale_wins(self):
+        self.root.geometry("1100x800")
+        self.root.deiconify()
+        editor = self.editor()
+        self.load_sample(editor)
+        editor._fold_loaded_source()
+        editor.show_toc_page()
+        self.spin(lambda: editor._displayed_page == 1 and editor.body.winfo_width() > 700)
+        for span in (315, 306, 293, 278):
+            editor.body.sashpos(0, editor.body.winfo_width() - span)
+            self.root.update_idletasks()
+        self.spin(lambda: editor._fit_after is None and editor._preview_scale < .5
+                  and editor._displayed_token == editor._render_token)
+        self.assertEqual(editor._displayed_page, 1)
+        self.assertLessEqual(editor._photo.width(), editor.canvas.winfo_width())
+        self.assertEqual(editor.canvas.xview(), (0., 1.))
+        self.assertTrue(editor.save_draft())
+        editor.reset_preview_zoom()
+        self.spin(lambda: editor._preview_scale == 1 and editor._displayed_token == editor._render_token)
+        editor.body.sashpos(0, editor.body.winfo_width() - 380)
+        self.root.update()
+        self.assertFalse(editor._auto_source_width)
+        self.assertIsNone(editor._fit_after)
+        self.assertEqual(editor._preview_key[2], 1)
+        self.assertTrue(editor.restore_draft())
+        self.spin(lambda: editor._fit_after is None and editor._displayed_token == editor._render_token)
+        self.assertAlmostEqual(editor._preview_scale, editor._source_scale(), places=4)
+        self.assertLessEqual(editor._photo.width(), editor.canvas.winfo_width())
+
     def test_width_drag_coalesces_layout_without_changing_preview_or_edits(self):
         self.root.maxsize(2000, 1400)
         self.root.geometry("1100x860+80+60")
@@ -571,6 +601,22 @@ class WorkspaceTabTests(unittest.TestCase):
             self.test_width_drag_coalesces_layout_without_changing_preview_or_edits()
         finally:
             self.root.unbind("<Configure>", binding)
+
+    def test_drag_bounds_pending_sizes_even_when_the_clock_has_not_advanced(self):
+        self.root.deiconify()
+        self.spin(lambda: self.main._resize_after is None
+                  and self.main._workspace_size == (self.root.winfo_width(), self.root.winfo_height()))
+        width, height = self.main._workspace_size
+        with patch.object(self.main, "_layout_workspace", wraps=self.main._layout_workspace) as layout:
+            for offset in (12, 12, 24):
+                self.main._resize_workspace(SimpleNamespace(widget=self.root, width=width + offset, height=height))
+            layout.assert_not_called()
+            pending = self.main._resize_after
+            self.assertIsNotNone(pending)
+            self.main._resize_workspace(SimpleNamespace(widget=self.root, width=width + 36, height=height))
+            layout.assert_called_once_with()
+            self.assertIsNone(self.main._resize_after)
+            self.assertNotIn(pending, self.root.tk.call("after", "info"))
 
     def test_close_cancels_pending_window_layout(self):
         self.root.deiconify()
@@ -634,11 +680,103 @@ class WorkspaceTabTests(unittest.TestCase):
             self.assertFalse(draft.entries[1].confirmed)
             self.spin(lambda: editor._displayed_page == 1 and editor._photo is not None)
             self.assertEqual(editor._displayed_token, editor._render_token)
+            sheet = editor._write_sheet
+            self.assertEqual(sheet.grid_slaves(row=0, column=0)[0].cget("text"), f"仅当前书　{self.pdf.name}")
+            self.assertEqual(sheet.repair_button.cget("text"), "查看补全 1 项")
+            sheet.repair_button.invoke()
+            self.spin(lambda: editor._displayed_page == 2)
+            self.assertEqual(editor._index(), 1)
+            self.assertEqual(sheet.repair_button.cget("text"), "返回原处")
+            sheet.repair_button.invoke()
+            self.spin(lambda: editor._displayed_page == 1)
+            self.assertEqual(editor._index(), 0)
+            self.assertIs(sheet, editor._write_sheet)
             editor._write_sheet.cancel_button.invoke()
             editor.undo()
             self.assertIsNone(editor.draft.entries[1].pdf_page)
             write.assert_not_called()
         self.assertEqual(before, self.pdf.read_bytes())
+
+    def test_target_suggestion_also_works_from_normal_outline_and_after_viewing_the_source(self):
+        self.root.geometry("1100x800")
+        self.root.deiconify()
+        editor = self.editor()
+        editor.auto_save.set(False)
+        editor.draft = Draft(self.pdf, 4, [
+            DraftEntry(1, "Chapter A", 1, 2),
+            DraftEntry(1, "Chapter B", 2, None, source_page=1),
+            DraftEntry(1, "Chapter C", 3, 4),
+        ], [1], {"offset": 1}, "合成目录", [])
+        original = self.pdf.read_bytes()
+        editor._refresh(1)
+        def candidate_ready():
+            return editor._displayed_page == 3 and editor._use_page_button.winfo_ismapped()
+        self.spin(candidate_ready)
+        self.assertIn("候选", editor.preview_status.get())
+        self.assertLessEqual(editor._photo.width(), editor.canvas.winfo_width())
+        self.assertEqual(editor.canvas.xview(), (0.0, 1.0))
+        self.assertTrue(editor._target_button.instate(["selected"]))
+        editor.confirm_selected()
+        self.spin(lambda: editor.repair_targets_button.winfo_ismapped() and candidate_ready())
+        self.assertIsNone(editor.draft.entries[1].pdf_page)
+        self.assertGreaterEqual(editor.repair_targets_button.winfo_rooty(),
+                                editor.canvas.winfo_rooty() + editor.canvas.winfo_height())
+        editor._source_button.invoke()
+        self.spin(lambda: editor._displayed_page == 1 and not editor._use_page_button.winfo_ismapped())
+        editor._target_button.invoke()
+        self.spin(candidate_ready)
+        editor.tree.selection_add("2")
+        self.spin(lambda: not editor._use_page_button.winfo_ismapped())
+        editor.tree.selection_set("1")
+        self.spin(candidate_ready)
+        self.assertIsNone(editor.draft.entries[1].pdf_page)
+        editor._use_page_button.invoke()
+        self.spin(lambda: not editor.repair_targets_button.winfo_ismapped())
+        self.assertEqual(editor.draft.entries[1].pdf_page, 3)
+        self.assertFalse(editor.draft.entries[1].confirmed)
+        editor.undo()
+        self.assertIsNone(editor.draft.entries[1].pdf_page)
+        self.assertEqual(self.pdf.read_bytes(), original)
+
+    def test_issue_lane_preserves_category_exposes_other_blockers_and_only_suggests_a_page(self):
+        self.root.geometry("1100x800")
+        self.root.deiconify()
+        editor = self.editor()
+        editor.auto_save.set(False)
+        editor.draft = Draft(self.pdf, 4, [
+            DraftEntry(1, "Chapter A", 1, 2, "高"),
+            DraftEntry(1, "Chapter B", 2, None, "低"),
+            DraftEntry(1, "Chapter C", 3, 4, "高"),
+            DraftEntry(1, "Appendix", None, None, "低"),
+        ], [1], {"offset": 1}, "合成目录", [])
+        editor._refresh(1)
+        editor.search_text.set("Chapter")
+        editor.filter_mode.set("低可信")
+        editor._filter_changed()
+        original = self.pdf.read_bytes()
+        self.assertEqual(editor.tree.selection(), ("1",))
+        editor.lane_button.invoke()
+        self.spin(lambda: editor._displayed_page == 3 and editor._use_page_button.winfo_ismapped())
+        self.assertEqual(editor._visible_indices, {1})
+        self.assertIn("筛选外需修正 1", editor.summary.get())
+        self.assertIn("返回筛选", editor.lane_button.cget("text"))
+        self.assertIsNone(editor.draft.entries[1].pdf_page)
+        editor.preview_page.set("2")
+        editor._use_page_button.invoke()
+        self.assertIsNone(editor.draft.entries[1].pdf_page)
+        editor.preview_page.set("3")
+        editor.lane_button.invoke()
+        self.assertEqual((editor.search_text.get(), editor.filter_mode.get()), ("Chapter", "低可信"))
+        self.assertEqual(editor.tree.selection(), ("1",))
+        self.assertFalse(editor.source_compare.get())
+        editor.lane_button.invoke()
+        self.spin(lambda: editor._displayed_page == 3 and editor._use_page_button.winfo_ismapped())
+        editor._use_page_button.invoke()
+        self.assertEqual(editor.draft.entries[1].pdf_page, 3)
+        self.assertFalse(editor.draft.entries[1].confirmed)
+        editor.undo()
+        self.assertIsNone(editor.draft.entries[1].pdf_page)
+        self.assertEqual(self.pdf.read_bytes(), original)
 
     def test_unresolved_destination_stops_before_write_and_selects_the_row(self):
         editor = self.editor()
@@ -914,7 +1052,7 @@ class WorkspaceTabTests(unittest.TestCase):
             self.assertGreaterEqual(ribbon.winfo_height(), artwork.height())
             for button in editor._controls:
                 if isinstance(button, ttk.Button) and button.cget("text") in (
-                        "写入当前 PDF…", "保存 JSON", "下一疑点"):
+                        "预览写入…", "保存 JSON", "下一疑点"):
                     self.assertTrue(button.winfo_ismapped())
                     self.assertGreaterEqual(button.winfo_rootx(), self.root.winfo_rootx())
                     self.assertGreaterEqual(button.winfo_rooty(), self.root.winfo_rooty())
@@ -1329,7 +1467,7 @@ class WorkspaceTabTests(unittest.TestCase):
             self.assertIn("active_book", shelf.tree.item(str(a), "tags"))
             self.assertIn("book_error", shelf.tree.item(str(a), "tags"))
             self.assertIn("book_neutral", shelf.tree.item(str(b), "tags"))
-            self.assertEqual(shelf._selection_action.cget("text"), "开始所选")
+            self.assertEqual(shelf._selection_action.cget("text"), "识别 2 本")
             self.spin(lambda: shelf.tree.item(str(b), "text") == "分岔")
             self.assertEqual(shelf.tree.set(str(b), "state"), "已登记")
             for iid in ids:
@@ -1579,6 +1717,89 @@ class WorkspaceTabTests(unittest.TestCase):
         self.assertEqual(shelf.search_text.get(), "")
         self.assertEqual(shelf.selected()[0]["pdf"], str(self.pdf))
 
+    def test_shelf_filter_respects_explicit_clear_and_new_selection_on_return(self):
+        self.root.deiconify()
+        shelf = self.main.book_workspace
+        shelf.show()
+        books = [self.folder / f"论文第{n}卷.pdf" for n in (1, 2, 3)]
+        for path in books:
+            path.write_bytes(self.pdf.read_bytes())
+        self.assertTrue(shelf.add_paths(books))
+        keys = shelf.tree.get_children()
+        for query, edit in (("没有结果", "restore"), ("第2卷", "clear"), ("第2卷", "repick"), ("第3卷", "replace")):
+            with self.subTest(edit=edit):
+                shelf.tree.selection_set(keys[:2])
+                shelf._focus_search()
+                shelf.search_text.set(query)
+                shelf._apply_search()
+                self.root.update()
+                if edit == "restore":
+                    self.assertFalse(shelf.tree.selection())
+                    expected = keys[:2]
+                elif edit in ("clear", "repick"):
+                    shelf.tree.focus(keys[1])
+                    shelf._pick_focused(None)
+                    expected = ()
+                    if edit == "repick":
+                        shelf._pick_focused(None)
+                        expected = keys[1:2]
+                else:
+                    shelf.tree.selection_set(keys[2])
+                    self.root.update()
+                    expected = keys[2:]
+                # Escape may arrive before the queued <<TreeviewSelect>>.
+                shelf._close_search()
+                self.root.update()
+                self.assertEqual(shelf.tree.selection(), expected)
+                if not expected:
+                    with patch.object(shelf, "start") as batch, patch.object(shelf, "open_book") as single:
+                        shelf._use_selection()
+                        batch.assert_not_called()
+                        single.assert_not_called()
+
+    def test_shelf_reopen_preserves_a_clear_but_not_a_temporary_search_result(self):
+        self.root.deiconify()
+        shelf = self.main.book_workspace
+        shelf.show()
+        books = [self.folder / f"分析学第{i}卷.pdf" for i in (1, 2)]
+        for path in books:
+            path.write_bytes(self.pdf.read_bytes())
+        self.assertTrue(shelf.add_paths(books))
+        keys = shelf.tree.get_children()
+        self.assertEqual(len(keys), 2)
+        shelf.tree.selection_set(keys)
+        shelf._flush_selection()
+        query = "SELECT value FROM preferences WHERE name='selection'"
+        self.assertEqual(shelf.db.execute(query).fetchone()[0], keys[0])
+
+        shelf._focus_search()
+        shelf.search_text.set(Path(shelf.rows[keys[1]]["pdf"]).stem)
+        shelf._apply_search()
+        self.root.update()
+        self.assertEqual(shelf.tree.selection(), keys[1:])
+        shelf.hide()
+        self.assertEqual(shelf.db.execute(query).fetchone()[0], keys[0])
+        shelf.show()
+        self.assertEqual(shelf.tree.selection(), keys[1:])
+        shelf._close_search()
+        self.assertEqual(shelf.tree.selection(), keys)
+
+        # Hide before the next TreeviewSelect callback or the delayed save.
+        shelf.tree.selection_remove(*keys)
+        shelf.hide()
+        self.assertIsNone(shelf.db.execute(query).fetchone())
+        shelf.show()
+        self.root.update()
+        self.assertFalse(shelf.tree.selection())
+        self.assertEqual(shelf.tree.get_children(), keys)
+        with patch.object(shelf, "start") as batch, patch.object(shelf, "open_book") as single:
+            shelf._use_selection()
+            batch.assert_not_called()
+            single.assert_not_called()
+        shelf.tree.selection_set(keys[1])
+        shelf.hide()
+        self.assertEqual(shelf.db.execute(query).fetchone()[0], keys[1])
+
     def test_citation_filename_prioritizes_title_but_keeps_author_search_and_path(self):
         self.root.geometry("1100x800")
         self.root.deiconify()
@@ -1763,6 +1984,51 @@ class WorkspaceTabTests(unittest.TestCase):
             self.assertIn(f"(Vol. {part})", label)
             self.assertLessEqual(shelf._book_font.measure(label), shelf.tree.bbox(str(shelf.book_id(pdf)), "#0")[2] - 8)
 
+    def test_narrow_multiselect_keeps_volume_markers_and_uses_binary_checks(self):
+        self.root.geometry("1000x720")
+        self.root.deiconify()
+        shelf = self.main.book_workspace
+        series = "Methods of bifurcation and stability"
+        volumes = ("I", "II", "III", "IV", "VI", "VII")
+        names = ([f"{n:02d}-分析与动力系统第二卷" for n in range(1, 5)]
+                 + [f"A 和 B_2026_{series} Volume {part} an extended treatise" for part in volumes]
+                 + [f"张某_2026_非线性动力系统与微分方程第十{part}卷讲义" for part in "一二"])
+        books = [self.folder / (name + ".pdf") for name in names]
+        for pdf in books:
+            pdf.write_bytes(self.pdf.read_bytes())
+        self.assertTrue(shelf.add_paths(books, reveal=True))
+        self.main.ui_scale.set(125)
+        self.main._set_ui_scale()
+        shelf.dock._set_width(190)
+        shelf._pick_mode.set(True)
+        shelf._pin_pick_mode()
+        tree = shelf.tree
+        for theme in ("dark", "light", "eye_care"):
+            self.main.theme.set(theme)
+            self.main._set_theme()
+            self.root.update()
+            tree.selection_remove(*tree.selection())
+            self.root.update()
+            self.assertFalse(tree.selection())
+            style = ttk.Style(tree)
+            self.assertIn("PdfBook.indicator", style.element_names())
+            self.assertIn("PdfBook.indicator", str(style.layout("Multi.BookList.Treeview.Item")))
+            self.assertIn("Checkbutton.indicator", style.element_names())
+            self.assertTrue(shelf._show_picks)
+            labels = []
+            for i, pdf in enumerate(books):
+                key = str(shelf.book_id(pdf))
+                tree.see(key)
+                self.root.update()
+                shelf._fit_visible_titles()
+                value = tree.item(key, "text")
+                labels.append(value)
+                self.assertNotEqual(value, "…")
+                self.assertLessEqual(shelf._book_font.measure(value), tree.bbox(key, "#0")[2] - 8 - shelf._pick_width)
+                if 4 <= i < 10:
+                    self.assertIn(volumes[i - 4], value)
+            self.assertEqual(len(set(labels)), len(labels), labels)
+
     def test_batch_surfaces_match_their_controls_in_each_theme(self):
         import ui_theme
         app, style = self.main, ttk.Style(self.root)
@@ -1799,10 +2065,16 @@ class WorkspaceTabTests(unittest.TestCase):
         self.assertIn("11卷", tree.item(one, "text"))
         self.assertIn("12卷", tree.item(two, "text"))
         width = tree.column("state", "width")
+        cells = tree.bbox(one, "#0"), tree.bbox(one, "state")
         with shelf.db:
             shelf.db.execute("UPDATE books SET status='任务失败' WHERE id=?", (one,))
         shelf.refresh()
-        self.spin(lambda: tree.column("state", "width") > width)
+        self.spin(lambda: tree.set(one, "state") == "任务失败")
+        self.assertIn("book_error", tree.item(one, "tags"))
+        self.assertGreaterEqual(width, shelf._current_font.measure("任务失败") + shelf._icon_width + 8)
+        self.assertEqual(tree.column("state", "width"), width)
+        self.assertEqual((tree.bbox(one, "#0"), tree.bbox(one, "state")), cells)
+        self.assertIn("11卷", tree.item(one, "text"))
         selection = tree.selection()
         shelf._hover_book(two)
         self.assertIn("book_hover", tree.item(two, "tags"))
@@ -1814,6 +2086,30 @@ class WorkspaceTabTests(unittest.TestCase):
         self.assertEqual(tree.get_children(), (two,))
         self.assertEqual(tree.column("state", "width"), width)
         self.assertEqual(tree.set(two, "name"), files[1].name)
+
+    def test_live_progress_updates_only_the_affected_row_without_recomputing_titles(self):
+        from ui_layout import shared_prefixes
+        shelf = self.main.book_workspace
+        other = self.folder / "另一本.pdf"
+        other.write_bytes(self.pdf.read_bytes())
+        self.assertTrue(shelf.add_paths([self.pdf, other], reveal=True))
+        book = shelf.book_id(self.pdf)
+        shelf.refresh()
+        with patch("book_workspace_ui.shared_prefixes", wraps=shared_prefixes) as names, \
+                patch.object(shelf.tree, "item", wraps=shelf.tree.item) as update:
+            shelf.review_progress(book, "校对中")
+            shelf.refresh()
+            self.assertEqual(shelf.tree.set(str(book), "state"), "校对中")
+            updated = [call.args[0] for call in update.call_args_list if "values" in call.kwargs]
+            self.assertEqual(updated, [str(book)])
+            shelf.set_current_book(book)
+            shelf.refresh()
+            self.assertIn("active_book", shelf.tree.item(str(book), "tags"))
+            self.assertEqual(len([c for c in update.call_args_list if "values" in c.kwargs]), 1)
+            shelf.review_progress(book, None)
+            shelf.refresh()
+            self.assertEqual(shelf.tree.set(str(book), "state"), "已登记")
+            names.assert_not_called()
 
     def test_book_footer_fits_selection_count_and_action_with_large_text(self):
         self.root.geometry("1200x800")
@@ -1866,7 +2162,15 @@ class WorkspaceTabTests(unittest.TestCase):
         self.assertEqual(len(ids), 2)
         self.assertFalse(shelf._empty.winfo_ismapped())
         self.assertEqual(shelf._count.get(), "已选 2 本")
-        self.assertEqual(shelf._selection_action.cget("text"), "开始所选")
+        self.assertEqual(shelf._selection_action.cget("text"), "识别 2 本")
+        with patch.object(shelf, "_active_ids", return_value={int(ids[0])}):
+            shelf._show_detail()
+            self.assertEqual(shelf._selection_action.cget("text"), "识别 1 本")
+        with patch.object(shelf, "_active_ids", return_value={int(i) for i in ids}):
+            shelf._show_detail()
+            self.assertTrue(shelf._selection_action.instate(["disabled"]))
+            self.assertEqual(shelf._selection_action.cget("text"), "已在处理")
+        shelf._show_detail()
         with patch.object(shelf, "start") as start:
             shelf._selection_action.invoke()
             start.assert_called_once_with()
@@ -1911,6 +2215,50 @@ class WorkspaceTabTests(unittest.TestCase):
         self.root.update()
         self.assertFalse(shelf._selection_action.winfo_ismapped())
         self.assertFalse(shelf._empty.winfo_ismapped())
+
+    def test_check_area_and_space_allow_multiple_books_without_opening_or_changing_current(self):
+        self.root.geometry("1350x840")
+        self.root.deiconify()
+        shelf = self.main.book_workspace
+        other = self.folder / "other.pdf"
+        other.write_bytes(self.pdf.read_bytes())
+        shelf.show()
+        self.assertTrue(shelf.add_paths([self.pdf, other]))
+        a, b = map(str, map(shelf.book_id, (self.pdf, other)))
+        shelf.set_current_book(int(a))
+        shelf.tree.selection_set(a)
+        self.root.update()
+        if not shelf._show_picks:
+            shelf._toggle_picks()
+        self.spin(lambda: bool(shelf.tree.bbox(b, "#0")))
+        x, y, _, height = shelf.tree.bbox(b, "#0")
+        event = SimpleNamespace(x=x + 8, y=y + height // 2)
+        with patch.object(shelf, "open_book") as opened:
+            shelf.tree.event_generate("<Button-1>", x=event.x, y=event.y)
+            shelf.tree.event_generate("<ButtonRelease-1>", x=event.x, y=event.y)
+            self.root.update()
+            self.assertEqual(set(shelf.tree.selection()), {a, b})
+            shelf.tree.event_generate("<space>")
+            self.root.update()
+            self.assertEqual(shelf.tree.selection(), (a,))
+            self.assertTrue(shelf._show_picks)
+            self.assertEqual(shelf._double_click_book(event), "break")
+            self.assertEqual(shelf.tree.selection(), (a,))
+            self.assertIn("active_book", shelf.tree.item(a, "tags"))
+            self.assertNotIn("active_book", shelf.tree.item(b, "tags"))
+            opened.assert_not_called()
+            shelf._toggle_picks()
+            self.assertFalse(shelf._show_picks)
+            self.assertEqual(shelf.tree.selection(), (a,))
+            shelf.tree.selection_add(b)
+            self.root.update()
+            self.assertEqual(shelf.tree.cget("style"), "Batch.BookList.Treeview")
+            self.assertEqual(set(shelf.tree.selection()), {a, b})
+            self.assertEqual(shelf.tree.bbox(b, "#0")[3], height)
+            shelf.tree.selection_set(a)
+            self.root.update()
+            self.assertEqual(shelf.tree.cget("style"), "BookList.Treeview")
+            opened.assert_not_called()
 
     def test_large_book_selection_reads_in_batches_and_only_remembers_the_last_stop(self):
         shelf = self.main.book_workspace
@@ -2304,7 +2652,7 @@ class WorkspaceTabTests(unittest.TestCase):
             self.main._select_workspace(self.main.editor_page)
             self.root.update()
             self.assert_inset_aligned(dock)
-            for name in ("写入当前 PDF…", "保存 JSON", "目录原页", "页面工具", "上一页", "下一页"):
+            for name in ("预览写入…", "保存 JSON", "目录原页", "页面工具", "上一页", "下一页"):
                 widget = next(w for w in editor._controls if "text" in w.keys() and w.cget("text") == name)
                 fully_visible(widget)
                 if name in ("上一页", "下一页"):

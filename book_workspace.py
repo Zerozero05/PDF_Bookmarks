@@ -159,14 +159,24 @@ class BookRegistry:
         row = self.db.execute("SELECT pdf FROM books WHERE id=?", (expected,)).fetchone()
         return expected if row and document_path(row[0]) == path else -1
 
-    def recent_draft(self):
+    def recent_draft(self, *, with_position=False):
         if not self.path.is_file():
             return None
-        row = self.db.execute("""SELECT b.id, b.pdf FROM preferences p JOIN books b
-            ON b.id=p.value WHERE p.name='last_draft'""").fetchone()
-        return (row["id"], Path(row["pdf"])) if row else None
+        row = self.db.execute("""SELECT b.id, b.pdf, r.value AS position
+            FROM preferences p JOIN books b ON b.id=p.value
+            LEFT JOIN preferences r ON r.name='last_draft_row'
+            WHERE p.name='last_draft'""").fetchone()
+        if row is None:
+            return None
+        book = row["id"], Path(row["pdf"])
+        if not with_position:
+            return book
+        # The hint is optional. Never use it to choose a file or restore a draft.
+        owner, _, number = (row["position"] or "").partition("/")
+        valid = owner == str(row["id"]) and len(number) <= 8 and number.isdecimal()
+        return (*book, int(number) if valid else None)
 
-    def mark(self, pdf, *, review=None, writing=None, book_id=None, remember_draft=False):
+    def mark(self, pdf, *, review=None, writing=None, book_id=None, remember_draft=False, draft_index=None):
         """Completion events can update an existing row, never recreate a removed book."""
         with self.db as db:
             current = self.id_for(pdf, book_id)
@@ -177,9 +187,10 @@ class BookRegistry:
                 WHERE review IS NOT coalesce(?, review) OR writing IS NOT coalesce(?, writing)""",
                 (review, writing, current, review, writing, review, writing))
             if remember_draft and current >= 0:
-                db.execute("""INSERT INTO preferences(name, value) VALUES('last_draft', ?)
+                position = f"{current}/{draft_index + 1}" if draft_index is not None else ""
+                db.executemany("""INSERT INTO preferences(name, value) VALUES(?, ?)
                     ON CONFLICT(name) DO UPDATE SET value=excluded.value WHERE value<>excluded.value""",
-                           (str(current),))
+                    [("last_draft", str(current)), ("last_draft_row", position)])
 
     def previewed(self, outcomes):
         with self.db as db:

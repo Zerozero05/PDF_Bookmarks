@@ -12,7 +12,8 @@ from toc_generation import Draft, _cancelled
 
 
 def commands(editor):
-    win = ReviewWindow(editor.window, "目录工具", "输入关键词搜索所有工具，或直接按用途选择。发送给 AI 前会展示裁图。")
+    prompt = "输入关键词搜索所有工具。可试试「错页」「重复」「只校对这行」。"
+    win = ReviewWindow(editor.window, "目录工具", prompt)
     win.geometry("650x460")
     query = tk.StringVar(win)
     filters = ttk.Frame(win.body)
@@ -41,33 +42,76 @@ def commands(editor):
     tree.pack(fill="both", expand=True)
     empty = ttk.Label(tree, text="没有匹配的工具，试试「页码」或「书签」。", style="Hint.TLabel")
     items = [
-        ("校对", "核对正文标题、页码偏移和页内落点", lambda: start(editor, "audit")),
-        ("生成", "从正文标题提取目录", lambda: start(editor, "body")),
-        ("生成", "按框选或所选的标题样例提取目录", lambda: start(editor, "sample")),
-        ("生成", "按上次的标题样式提取目录", lambda: start(editor, "template")),
-        ("迁移", "从另一版本的 PDF 迁移书签", lambda: start(editor, "transfer")),
-        ("迁移", "合并多本书签到已合订的 PDF", lambda: start(editor, "combine")),
-        ("恢复", "从原书备份取回书签为草稿", lambda: start(editor, "history")),
-        ("编辑", "以缩进文本编辑当前章节", lambda: chapter(editor)),
-        ("导出", "另存带可点击目录的 PDF 副本", lambda: export(editor, True)),
-        ("导出", "导出可跳转的 Markdown 目录", lambda: export(editor, False)),
-        ("索引", "提取定理、定义与引理索引", lambda: start(editor, "math")),
-        ("校对", "定位下一疑点", editor.next_issue),
-        ("校对", "按当前页校准本段", editor.calibrate_segment),
-        ("校对", "只让 AI 核对所选原行裁图", editor.review_selected_crop),
-        ("书单", "跨书查找章节", lambda: search_books(editor)),
-        ("书单", "打开下一本待校对的书", editor.book_workspace.next_pending),
-        ("书单", "查找内容完全相同的 PDF", lambda: search_books(editor, duplicates=True)),
-        ("书单", "预览写入书单所选书籍", lambda: editor.book_workspace.write_selected() if editor.book_workspace.tree else editor.book_workspace.show()),
-        ("校对", "显示或隐藏手动删除的 AI 候选", editor.toggle_deleted_candidates),
-        ("设置", "目录规则和校对习惯", lambda: editor._open_settings("rules")),
-        ("设置", "写入默认值", lambda: editor._open_settings("writing")),
-        ("设置", "AI 服务与视觉模型", lambda: editor._open_settings("service")),
+        ("校对", "核对正文标题、页码偏移和页内落点", lambda: start(editor, "audit"),
+         "错页 跳错页 错位 页码对不上 标题不符 页码不对 查错页"),
+        ("生成", "从正文标题提取目录", lambda: start(editor, "body"),
+         "识别正文标题 从正文生成 没有目录"),
+        ("生成", "按框选或所选的标题样例提取目录", lambda: start(editor, "sample"),
+         "框选标题 提取选区"),
+        ("生成", "按上次的标题样式提取目录", lambda: start(editor, "template"),
+         "复用上次样式"),
+        ("迁移", "从另一版本的 PDF 迁移书签", lambda: start(editor, "transfer"),
+         "换版本 旧书签 旧版 换版"),
+        ("迁移", "合并多本书签到已合订的 PDF", lambda: start(editor, "combine"),
+         "拼接 合并书签 合订本"),
+        ("恢复", "从原书备份取回书签为草稿", lambda: start(editor, "history"),
+         "恢复书签 还原书签 从备份恢复 旧书签"),
+        ("编辑", "以缩进文本编辑当前章节", lambda: chapter(editor),
+         "批量改标题 章节缩进"),
+        ("导出", "另存带可点击目录的 PDF 副本", lambda: export(editor, True),
+         "正文链接 目录链接 热区 超链接"),
+        ("导出", "导出可跳转的 Markdown 目录", lambda: export(editor, False),
+         "导出md"),
+        ("索引", "提取定理、定义与引理索引", lambda: start(editor, "math"),
+         "数学索引"),
+        ("校对", "定位下一疑点", editor.next_issue,
+         "下一问题 下一个疑点"),
+        ("校对", "按当前页校准本段", editor.calibrate_segment,
+         "错页 页码错位 偏移校正 对齐页码 跳错页 校准本章"),
+        ("校对", "只让 AI 核对所选原行裁图", editor.review_selected_crop,
+         "只校对这行 局部复核 框选复核 只看这行"),
+        ("书单", "跨书查找章节", lambda: search_books(editor),
+         "查找其他书 跨书查找"),
+        ("书单", "打开下一本待校对的书", editor.book_workspace.next_pending,
+         "继续下一本"),
+        ("书单", "查找内容完全相同的 PDF", lambda: search_books(editor, duplicates=True),
+         "重复 查重 去重 同一本书 重复文件"),
+        ("书单", "预览写入书单所选书籍", lambda: editor.book_workspace.write_selected() if editor.book_workspace.tree else editor.book_workspace.show(),
+         "批量写入 书单写入"),
+        ("校对", "显示或隐藏手动删除的 AI 候选", editor.toggle_deleted_candidates,
+         "删过的 前言又出现 恢复候选"),
+        ("设置", "目录规则和校对习惯", lambda: editor._open_settings("rules"),
+         "编号 目录栏数 自动暂存"),
+        ("设置", "写入默认值", lambda: editor._open_settings("writing"),
+         "备份设置 写入设置 替换书签"),
+        ("设置", "AI 服务与视觉模型", lambda: editor._open_settings("service"),
+         "AI设置 API Key APIKey 密钥 更换模型 换模型 模型设置"),
+        ("校对", "按章查看疑点", editor.show_issue_chapters, "章节疑点 分布 章节总览 按章定位"),
     ]
+
+    def describe(_event=None):
+        selection = tree.selection()
+        tip = prompt
+        if selection:
+            action = items[int(selection[0])][1]
+            if action == "只让 AI 核对所选原行裁图":
+                rows, error = editor._crop_rows()
+                tip = error or f"仅预览所选 {len(rows)} 行的裁图，可能含邻行。确认后才发送。"
+            elif action == "按当前页校准本段":
+                tip = "先选中目录条目，翻到它应跳转的真实页面。确认范围后才会修改草稿。"
+            elif action == "从原书备份取回书签为草稿":
+                tip = "选择这本书的原书备份。取回后先校对草稿，写入仍需确认。"
+            elif action == "从另一版本的 PDF 迁移书签":
+                tip = "选择另一个版本，核对其书签在当前版本中的位置。"
+            elif action == "查找内容完全相同的 PDF":
+                tip = "对比书单内 PDF 的内容，只列出结果，保留所有文件。"
+        win.introduction.configure(text=tip)
+
     def update(*_):
         terms = query.get().casefold().split()
         tree.delete(*tree.get_children())
-        for i, (group, name, _) in enumerate(items):
+        matches = []
+        for i, (group, name, _, aliases) in enumerate(items):
             if not terms:
                 section = {"恢复": "迁移", "索引": "导出", "编辑": "校对"}.get(group, group)
                 if scope.get() == "常用":
@@ -75,8 +119,12 @@ def commands(editor):
                         continue
                 elif scope.get() not in ("全部", section):
                     continue
-            if all(t in (group + name).casefold() for t in terms):
-                tree.insert("", "end", str(i), values=(group, name))
+            title = (group + name).casefold().replace(" ", "")
+            words = aliases.casefold().split()
+            if all(t in title or any(t in word for word in words) for t in terms):
+                matches.append((sum(t not in title for t in terms), i))
+        for _, i in sorted(matches):
+            tree.insert("", "end", str(i), values=items[i][:2])
         count = len(tree.get_children())
         if count:
             empty.place_forget()
@@ -85,6 +133,7 @@ def commands(editor):
         label = f"搜索到 {count} 项" if terms else scope.get()
         win.status.set(f"{label}    ↑ ↓ 选择    Enter 打开    Esc " + ("清除搜索" if terms else "关闭"))
         move(0)
+        describe()
 
     def move(step):
         rows = tree.get_children()
@@ -118,6 +167,7 @@ def commands(editor):
             win.destroy()
         return "break"
 
+    tree.bind("<<TreeviewSelect>>", describe)
     tree.bind("<Double-1>", lambda event: choose() if tree.identify_row(event.y) else "break")
     win.bind("<Escape>", escape)
     win.bind("<Return>", choose)
@@ -190,7 +240,7 @@ def start(editor, mode):
             if not doc.is_pdf or doc.needs_pass or not len(doc):
                 raise ValueError("请选择可读取的 PDF。")
             draft = baseline or Draft(path, len(doc), [], [], None, "正文标题", [])
-            warnings, choices, volumes = [], [], []
+            warnings, choices, volumes, anchors = [], [], [], {}
             if mode in ("combine", "history"):
                 if mode == "history":
                     from bookmarks_core import _sha256
@@ -220,7 +270,7 @@ def start(editor, mode):
                             raise ValueError("每级请选择一个样式不同、能在正文页唯一匹配的标题，最多三级。")
                         styles.extend(matches)
                 if mode == "audit":
-                    choices = audit(doc, draft, rows, protected, cancel, warnings, body=body)
+                    choices = audit(doc, draft, rows, protected, cancel, warnings, body=body, anchors=anchors)
                     entries = []
                 elif mode == "transfer":
                     entries = import_books(files, len(doc), cancel)
@@ -235,18 +285,18 @@ def start(editor, mode):
             if not entries and not choices and not warnings:
                 return lambda: editor.status.set("没有找到可靠的新建议。扫描页可尝试本地 OCR。" if mode!="audit" else
                                                  "未发现有足够证据的定位调整。未匹配的标题仍需抽查。")
-            return lambda: review(editor, mode, identity, baseline, draft, entries, choices, warnings, styles, volumes)
+            return lambda: review(editor, mode, identity, baseline, draft, entries, choices, warnings, styles, volumes, anchors)
     editor.status.set("正在本机分析书签依据…")
     editor._run("outline_tool", work)
 
 
-def review(editor, mode, identity, baseline, draft, entries, choices, warnings, styles, volumes=()):
+def review(editor, mode, identity, baseline, draft, entries, choices, warnings, styles, volumes=(), anchors=None):
     import json
     require_current(editor, identity, baseline)
     check = mode == "audit"
     index_only = mode == "math"
     title = "核对目标" if check else "数学索引" if index_only else "候选目录"
-    hint = ("选择要修正的组。仅修改有独立依据的条目，已确认和手改项受保护。" if check else
+    hint = ("选择要修正的组。调整量相对现有目标，偏移为 PDF 页减印刷页。已确认和手改项受保护。" if check else
             "单独导出，不加入书签。" if index_only else
             "核对来源和顺序后可替换整份编辑草稿。原 PDF 不会改变。")
     window = ReviewWindow(editor.window, title, hint)
@@ -260,20 +310,31 @@ def review(editor, mode, identity, baseline, draft, entries, choices, warnings, 
             details[f"v{i}"] = f"{name} · 合订本第 {first}–{last} 页 · {evidence}"
     if check:
         tree.configure(selectmode="extended")
-        for i,(delta, fixes) in enumerate(choices):
+        for i, (delta, fixes) in enumerate(choices):
             first = fixes[0]
             e = draft.entries[first.index]
-            reason = f"偏移 {delta:+d} · {len(fixes)} 项" if delta else "补全" if delta is None else "页内落点"
+            reason = f"调整 {delta:+d} · {len(fixes)} 项" if delta else "补全" if delta is None else "页内落点"
             label = e.title if len(fixes) == 1 else f"第 {first.index+1}–{fixes[-1].index+1} 项 · {e.title}"
             tree.insert("", "end", str(i), values=(label, f"{e.pdf_page or '—'} → {first.page}", reason))
-            details[str(i)] = "\n".join(f"{f.reason} · {draft.entries[f.index].title} → 第 {f.page} 页" for f in fixes)
     for i, e in enumerate(entries):
         tree.insert("", "end", str(i), values=("    "*(e.level-1)+e.title, e.pdf_page or "待定位", f"{e.level} 级"))
         details[str(i)] = e.title
     for i, text in enumerate(warnings):
         tree.insert("", "end", f"w{i}", values=(text,"","提示"))
         details[f"w{i}"] = text
-    tree.bind("<<TreeviewSelect>>", lambda _: window.set_detail(details.get(tree.focus(),"")))
+    def selected(_event=None):
+        iid = tree.focus()
+        if check and iid.isdigit():
+            from outline_evidence import audit_detail
+            window.set_detail(audit_detail(draft, choices[int(iid)][1], anchors or {}))
+        else:
+            window.set_detail(details.get(iid, ""))
+
+    tree.bind("<<TreeviewSelect>>", selected)
+    if check and choices:
+        # Explain the first candidate without selecting anything for application.
+        tree.focus("0")
+        selected()
     window.status.set(f"{len(choices)} 组建议 · {len(warnings)} 条提示" if check else
                       f"{len(entries)} 项 · {sum(not e.pdf_page for e in entries)} 项待定位 · {len(warnings)} 条提示")
     def apply():
@@ -288,6 +349,9 @@ def review(editor, mode, identity, baseline, draft, entries, choices, warnings, 
             fixes = [f for iid in tree.selection() if iid.isdigit() for f in choices[int(iid)][1]]
             if not fixes:
                 raise ValueError("请选中至少一组建议。")
+            if any(editor._entry_token(editor.draft.entries[f.index]) in editor._manual_tokens
+                   or editor.draft.entries[f.index].confirmed for f in fixes):
+                raise ValueError("所选组包含已确认或手改项，请重新核对目标。")
             for fix in fixes:
                 row = editor.draft.entries[fix.index]
                 row.pdf_page, row.target_point = fix.page, fix.point

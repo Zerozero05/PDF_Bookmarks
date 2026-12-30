@@ -7,7 +7,7 @@ import unittest
 
 import pymupdf
 
-from source_preview import render_source_crop
+from source_preview import render_source_crop, render_source_line
 
 
 class SourcePreviewTests(unittest.TestCase):
@@ -26,6 +26,25 @@ class SourcePreviewTests(unittest.TestCase):
             page.set_rotation(rotation)
             document.save(pdf)
         return pdf
+
+    def test_line_zoom_keeps_both_ends_and_never_enlarges_a_small_original_twice(self):
+        pdf = self.make_pdf()
+        for width in (120, 300, 1024):
+            # Keep this strip thin enough to hit the width bound even at 1024 px.
+            fitted, detail = render_source_line(pdf, 1, (.03, .15, .97, .16), max_width=width)
+            image = pymupdf.Pixmap(fitted)
+            self.assertLessEqual(image.width, width)
+            self.assertLessEqual(image.height, 36)
+            self.assertIsNotNone(detail)
+            enlarged = pymupdf.Pixmap(detail)
+            self.assertGreater(enlarged.width, width)
+            self.assertLessEqual(enlarged.width, width * 2)
+            self.assertLessEqual(enlarged.height, 36)
+            for view in (image, enlarged):
+                self.assertEqual(view.pixel(4, view.height // 2), (255, 0, 0))
+                self.assertEqual(view.pixel(view.width-5, view.height // 2), (0, 255, 0))
+        self.assertIsNone(render_source_line(pdf, 1, (.3, .1, .4, .15), max_width=300)[1])
+        self.assertIsNone(render_source_line(pdf, 1, (.03, .15, .97, .165), max_width=1024)[1])
 
     def test_display_coordinates_and_bounds_for_all_quarter_turn_rotations(self):
         expected = {0: (255, 0, 0), 90: (0, 0, 255), 180: (255, 255, 0), 270: (0, 255, 0)}

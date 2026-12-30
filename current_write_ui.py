@@ -2,9 +2,9 @@
 from bisect import bisect_left
 from collections import defaultdict, deque
 import tkinter as tk
-from tkinter import ttk
+from tkinter import font as tkfont, ttk
 
-from ui_layout import wrap_controls
+from ui_layout import fit_write_name, wrap_controls, write_hint
 from ui_theme import add_tooltip
 
 
@@ -73,15 +73,26 @@ def write_difference(plan):
 
 
 class CurrentWriteSheet(ttk.Frame):
-    def __init__(self, parent, plan, options, *, on_confirm, on_cancel, difference=None):
+    def __init__(self, parent, plan, options, *, on_confirm, on_cancel, difference=None, repairs=(), review=None):
         super().__init__(parent, padding=(12, 9), style="Paper.TFrame")
         self.plan = plan
         self.defaults = dict(options)
         self._overrides = set()
         self.columnconfigure(0, weight=1)
-        title = ttk.Label(self, text=plan.pdf_path.name, width=1, anchor="w", style="PaperHeading.TLabel")
+        title = ttk.Label(self, text=f"仅当前书　{plan.pdf_path.name}", width=1, anchor="w", style="PaperHeading.TLabel")
         title.grid(row=0, column=0, sticky="ew")
         add_tooltip(title, str(plan.pdf_path))
+        hint = write_hint(plan.pdf_path.name)
+
+        def fit_target(event):
+            font = tkfont.nametofont(ttk.Style(self).lookup("PaperHeading.TLabel", "font") or "TkDefaultFont", root=self)
+            prefix = "仅当前书　"
+            width = event.width - font.measure(prefix) - 4
+            text = prefix + fit_write_name(plan.pdf_path.name, font, width, hint)
+            if title.cget("text") != text:
+                title.configure(text=text)
+
+        title.bind("<Configure>", fit_target)
         actions = ttk.Frame(self, style="Paper.TFrame")
         actions.grid(row=0, column=1, sticky="e", padx=(8, 0))
         self.cancel_button = ttk.Button(actions, text="取消", command=on_cancel, style="Sheet.TButton")
@@ -108,6 +119,9 @@ class CurrentWriteSheet(ttk.Frame):
         self.summary = ttk.Label(summary_bar, width=1, justify="left", style="PaperDetail.TLabel")
         self.summary.grid(row=0, column=1, sticky="ew")
         self.summary.bind("<Configure>", self._wrap_summary)
+        self.repair_button = None
+        if repairs and review:
+            self._build_repairs(summary_bar, repairs, review, on_cancel)
         self.choices = choices = ttk.Frame(self, style="Paper.TFrame")
         choices.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         self._changes, self._positions = difference if difference is not None else write_difference(plan)
@@ -130,6 +144,46 @@ class CurrentWriteSheet(ttk.Frame):
         self.bind("<Escape>", lambda _e: on_cancel() or "break")
         for widget in (*actions.winfo_children(), self.options_button, *controls):
             widget.bind("<Escape>", lambda _e: on_cancel() or "break")
+
+    def _build_repairs(self, summary_bar, repairs, review, cancel):
+        count = len(repairs)
+        strip = ttk.Frame(self, style="Paper.TFrame")
+        strip.columnconfigure(0, weight=1)
+        detail = ttk.Label(strip, width=1, anchor="w", style="PaperDetail.TLabel")
+        detail.grid(row=0, column=0, sticky="ew")
+        tip = add_tooltip(detail, "")
+        position = -1
+
+        def move(step):
+            nonlocal position
+            target = (position + step) % count
+            token, title, page, note = repairs[target]
+            if not review(token):
+                return
+            position = target
+            detail.configure(text=f"{position+1}/{count}   PDF {page}  ·  {title}")
+            tip.text = f"{title}\nPDF {page}  ·  {note}"
+            strip.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+            self.repair_button.configure(text="返回原处")
+
+        def toggle():
+            nonlocal position
+            if position < 0:
+                move(1)
+            elif review(None):
+                strip.grid_remove()
+                self.repair_button.configure(text=f"查看补全 {count} 项")
+                position = -1
+
+        self.repair_button = ttk.Button(summary_bar, text=f"查看补全 {count} 项", style="Sheet.TButton",
+                                        command=toggle)
+        self.repair_button.grid(row=0, column=2, padx=(8, 0))
+        self.repair_button.bind("<Escape>", lambda _: cancel() or "break")
+        if count > 1:
+            for column, (text, step) in enumerate((("上一项", -1), ("下一项", 1)), 1):
+                button = ttk.Button(strip, text=text, style="Sheet.TButton", command=lambda s=step: move(s))
+                button.grid(row=0, column=column, padx=(6, 0))
+                button.bind("<Escape>", lambda _: cancel() or "break")
 
     def _wrap_summary(self, event):
         width = max(1, event.width - 4)
@@ -199,7 +253,7 @@ class CurrentWriteSheet(ttk.Frame):
             self._overrides.add(edited)
         blocked = bool(self.plan.existing) and not self.replace.get()
         self.confirm_button.state(["disabled" if blocked else "!disabled"])
-        parts = [f"目录 {len(self.plan.rows)} 项"]
+        parts = [f"全书目录 {len(self.plan.rows)} 项"]
         if self.defaults.get("bookmark_style", "preserve") != "preserve":
             from recognition_settings import STYLES, label_for
             parts.append(label_for(STYLES, self.defaults["bookmark_style"]))
@@ -211,6 +265,8 @@ class CurrentWriteSheet(ttk.Frame):
                 detail = f"变化 {len(self._changes)} 处"
                 if decrease > 0:
                     detail += f"，净减少 {decrease} 项"
+                elif decrease < 0:
+                    detail += f"，净增加 {-decrease} 项"
                 parts.append(detail)
             else:
                 parts.append("目录内容一致")
@@ -223,6 +279,13 @@ class CurrentWriteSheet(ttk.Frame):
         else:
             parts.append("不备份")
         parts.append("清缓存（须退出 Zotero）" if self.cache.get() else "保留缓存")
+        differences = [name for key, name, enabled in (
+            ("existing", "替换", self.replace.get()),
+            ("backup", "备份", self.backup.get()),
+            ("clear_jasminum_cache", "缓存", self.cache.get()))
+            if key in self._overrides and enabled != (self.defaults[key] == "replace" if key == "existing" else self.defaults[key])]
+        if differences:
+            parts.append("仅本次调整" + "、".join(differences))
         self.summary.configure(text=" · ".join(parts))
         destination = self.defaults["backup_dir"] or self.plan.pdf_path.parent / "_backup"
         self.backup_tip.text = f"备份位置：{destination}"
@@ -245,6 +308,7 @@ class CurrentWriteSheet(ttk.Frame):
         # A PDF worker may run the next GC cycle. Release Tk-owned state here.
         self.replace = self.backup = self.cache = None
         self.choices = self.summary = self.options_button = self.replace_toggle = None
+        self.repair_button = None
         self.cancel_button = self.confirm_button = self.backup_tip = self.plan = None
         self._difference = self._change_labels = self._change_caption = None
         self._changes = self._positions = self._cancel = self._next = self._previous = None

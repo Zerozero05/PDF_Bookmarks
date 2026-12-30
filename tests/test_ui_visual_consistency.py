@@ -198,6 +198,26 @@ class VisualConsistencyTests(unittest.TestCase):
                          for icon in icons.values()}
                 self.assertEqual(len(masks), 5)
 
+    def test_status_pointer_and_check_slots_follow_the_same_line_for_all_reading_sizes(self):
+        for theme in ui_theme.PALETTES:
+            ui_theme.apply_theme(self.root, theme)
+            for scale in (100, 110, 125):
+                ui_theme.apply_ui_scale(self.root, scale)
+                line = self.root._pdf_reading_line_height
+                icons = ui_theme.book_status_icons(self.root, line)
+                marker = ui_theme.book_pointer(self.root, line)
+                checks = self.root._pdf_checkbutton_images["pdf_" + theme]
+                self.assertEqual(len({(a.width(), a.height()) for a in icons.values()}), 1)
+                self.assertEqual({a.height() for a in icons.values()}, {line})
+                self.assertEqual({a.height() for a in checks.values()}, {max(14, line)})
+                self.assertEqual(marker.height(), line)
+                self.assertLessEqual(marker.width(), 10)
+                for name, image in (*icons.items(), ("current", marker)):
+                    ys = [y for y in range(line) if any(not image.transparency_get(x, y)
+                                                         for x in range(image.width()))]
+                    self.assertTrue(ys, (theme, scale, name))
+                    self.assertLessEqual(abs(min(ys) + max(ys) - line + 1), 3, (theme, scale, name))
+
     def test_selection_tiles_keep_the_exact_list_and_table_heights_after_rescaling(self):
         for theme in ui_theme.PALETTES:
             palette = ui_theme.apply_theme(self.root, theme)

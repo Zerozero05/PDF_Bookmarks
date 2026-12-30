@@ -137,6 +137,71 @@ class EditorIntegrationTests(unittest.TestCase):
         self.assertIn("超出", self.errors[-1])
         self.assertEqual(entry.pdf_page, 3)
 
+    def test_manual_page_pair_roundtrips_and_mapping_keeps_it_until_opted_in(self):
+        from toc_generation import load_draft, save_toc, to_toc
+
+        self.load(self.draft(confirmed=True))
+        editor = self.editor
+        self.assertEqual(to_toc(editor.draft)["version"], 1)
+        editor.target.set("3")
+        editor.confirmed.set(True)
+        editor.update_entry()
+        edited = to_toc(editor.draft)
+        self.assertEqual(edited["version"], 2)
+        self.assertEqual(edited["bookmarks"][0], {"title": "第一章 基础", "printed_page": 1, "pdf_page": 3})
+        path = save_toc(editor.draft, self.folder / "例外.json")
+        editor.undo()
+        self.assertEqual(to_toc(editor.draft)["version"], 1)
+        editor.redo()
+        self.assertEqual(to_toc(editor.draft), edited)
+        for draft in (editor.draft, load_draft(self.pdf, path)):
+            with self.subTest(origin=draft.method):
+                self.load(draft)
+                window = editor.preview_mapping()
+                self.assertEqual((window.preview.changed, window.preview.needs_review), (0, 0))
+                self.assertEqual([r.after for r in window.preview.protected], [2])
+                self.assertIn("保留 PDF 3", window.detail.get("1.0", "end"))
+                window.destroy()
+                editor.apply_offset()
+                self.assertEqual(to_toc(editor.draft), edited)
+                self.assertTrue(editor.draft.entries[0].confirmed)
+                editor._remap_manual.set(True)
+                window = editor.preview_mapping()
+                self.assertEqual((window.preview.changed, window.preview.needs_review), (1, 1))
+                window.destroy()
+                editor.apply_offset()
+                self.assertFalse(editor._remap_manual.get())
+                self.assertEqual(editor.draft.entries[0].pdf_page, 2)
+                self.assertFalse(editor.draft.entries[0].confirmed)
+                editor.undo()
+                self.assertEqual(to_toc(editor.draft), edited)
+
+    def test_mapping_holds_position_and_recalculates_ordinary_rows_as_one_edit(self):
+        draft = self.draft(confirmed=True)
+        draft.entries[0].target_point = (0.2, 0.3)
+        draft.entries.append(DraftEntry(1, "第二章", 2, 3, confirmed=True))
+        self.load(draft)
+        self.editor.segments.insert("1.0", "1,2,3")
+        window = self.editor.preview_mapping(True)
+        self.assertEqual([sample.index for sample in window.preview.protected], [0])
+        self.assertEqual(window.preview.changed, 1)
+        window.destroy()
+        self.editor.apply_segments()
+        rows = self.editor.draft.entries
+        self.assertEqual([(e.pdf_page, e.confirmed) for e in rows], [(2, True), (4, False)])
+        self.assertEqual(rows[0].target_point, (0.2, 0.3))
+        self.editor.undo()
+        self.assertEqual([e.pdf_page for e in self.editor.draft.entries], [2, 3])
+        self.editor.offset.set("2")
+        self.editor._remap_manual.set(True)
+        self.editor.apply_offset()
+        rows = self.editor.draft.entries
+        self.assertEqual([e.pdf_page for e in rows], [3, 4])
+        self.assertIsNone(rows[0].target_point)
+        self.assertFalse(rows[0].confirmed)
+        self.editor.undo()
+        self.assertEqual(self.editor.draft.entries[0].target_point, (0.2, 0.3))
+
     def test_existing_json_import_is_worker_only_and_read_only(self):
         toc = self.pdf.with_suffix(".toc.json")
         toc.write_text(json.dumps({"version": 1, "bookmarks": [{"title": "目录", "pdf_page": 1}]}), encoding="utf-8")

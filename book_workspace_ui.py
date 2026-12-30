@@ -1,8 +1,6 @@
 """Non-modal, persistent book list and bounded background recognition."""
 from collections import defaultdict, deque
-from os.path import commonprefix
 from contextlib import nullcontext
-from itertools import zip_longest
 import json
 import multiprocessing
 import sqlite3
@@ -15,25 +13,8 @@ from tkinterdnd2 import COPY, DND_FILES, REFUSE_DROP
 from book_workspace import EMBEDDED_REFERENCE, LOCAL, REVIEW, VISION, BookRegistry, review_json_path, worker
 from gui_support import dropped_pairs
 from session_cache import document_path, pdf_identity
-from ui_layout import citation_parts, fit_book_title, menu_group, visible_cells
-from ui_theme import DetailTransition, add_tooltip, book_status_icons
-
-
-def _book_suffixes(paths):
-    """Prefer a short citation or the nearest directory that identifies each copy."""
-    parts = []
-    for path in paths:
-        author, year, _ = citation_parts(path.stem)
-        parts.append((year, author, *reversed(path.parent.parts)))
-    distinct = []
-    for labels in zip_longest(*parts, fillvalue=""):
-        count = len(set(labels))
-        if count == len(paths) and all(labels):
-            return labels
-        if count > 1:
-            distinct.append(labels)
-    return [" ".join(column[i] for column in distinct if column[i]) or path.parent.name or path.drive
-            for i, path in enumerate(paths)]
+from ui_layout import book_suffixes, citation_parts, fit_book_title, menu_group, shared_prefixes, visible_cells
+from ui_theme import BOOK_CHECK_GAP, DetailTransition, add_tooltip, book_pointer, book_status_icons
 
 
 def _status_group(state):
@@ -67,13 +48,13 @@ class BookWorkspace:
         self.live = {}
         self.rows, self._displayed = {}, {}
         self._search_after = self._unfiltered_view = None
+        self._filtered_selection = None
         self._search_terms = ()
         self._fit_titles_after = None
         self._fitted_titles = {}
         self._fitted_view = self._marker_box = self._metrics_key = None
         self._prefix_lengths = {}
         self._name_variants = {}
-        self._state_chars = 3
         self._hovered = None
         self._last_revision = None
         self._selection_after = self._saved_selection = None
@@ -93,7 +74,7 @@ class BookWorkspace:
         title.grid(row=0, sticky="ew", padx=(14, 0), pady=(0, 4))
         shelf_title = ttk.Label(title, text="书单", style="PaneHeading.TLabel")
         shelf_title.pack(side="left")
-        add_tooltip(shelf_title, "书名前的 ▸ 标出当前校对的书。可另选多本书批量操作。")
+        add_tooltip(shelf_title, "▸ 标出当前校对的书。点「书名」显示勾选框，也可用 Ctrl、Shift 或空格多选。")
         self._count = tk.StringVar(frame)
         self.search_toggle = ttk.Button(title, text="查找", style="Disclosure.TButton",
                                         command=self._toggle_search)
@@ -118,6 +99,10 @@ class BookWorkspace:
             menu.add_command(label="加入书签写入", command=self.write_selected)
         menu.add_separator()
         manage = self.manage_menu = menu_group(menu, "管理书单")
+        self._pick_mode = tk.BooleanVar(frame, False)
+        self._show_picks = self._has_batch = False
+        self._pick_override = None
+        manage.add_checkbutton(label="逐本勾选", variable=self._pick_mode, command=self._pin_pick_mode)
         for label, action in [("全选", self.select_all), ("移除所选", self.remove),
                               ("清空列表", lambda: self.remove(True))]:
             manage.add_command(label=label, command=action)
@@ -146,7 +131,7 @@ class BookWorkspace:
         table.rowconfigure(0, weight=1)
         self.tree = ttk.Treeview(table, columns=("name", "state"), displaycolumns=("state",),
                                  show="tree headings", selectmode="extended", style="BookList.Treeview")
-        self.tree.heading("#0", text="书名", anchor="w")
+        self.tree.heading("#0", text="书名", anchor="w", command=self._toggle_picks)
         self.tree.heading("state", text="状态")
         self._shelf_scope = tk.StringVar(frame, "全部书籍")
         self._scope_field = ttk.Combobox(list_area, textvariable=self._shelf_scope,
@@ -241,6 +226,7 @@ class BookWorkspace:
         self._count_label.grid(row=0, column=0, sticky="w", padx=(2, 0))
         self._count_label.grid_remove()
         self._selection_action = ttk.Button(actions, text="打开校对", command=self._use_selection)
+        self._action_tip = add_tooltip(self._selection_action, "")
         self._selection_action.grid(row=0, column=1, sticky="e", padx=(6, 0))
         self._selection_action.grid_remove()
         self.return_button = ttk.Button(actions, text="收起", command=self.hide, style="Secondary.TButton")
@@ -255,7 +241,9 @@ class BookWorkspace:
             self.search_entry.bind(sequence, self._focus_search)
         self.tree.bind("<Escape>", self._close_search)
         self.tree.bind("<Delete>", lambda _e: self.remove())
-        self.tree.bind("<Double-1>", lambda e: self.open_book() if self.tree.identify_row(e.y) else None)
+        self.tree.bind("<Button-1>", self._pick_book)
+        self.tree.bind("<Double-1>", self._double_click_book)
+        self.tree.bind("<space>", self._pick_focused)
         self.tree.bind("<Return>", self._use_selection)
         self.tree.bind("<<TreeviewSelect>>", self.remember_selection)
         for sequence in ("<Button-3>", "<Shift-F10>", "<Menu>"):
@@ -282,17 +270,23 @@ class BookWorkspace:
         self._icon_width = 0
         if style.theme_use().startswith("pdf_"):
             self._current_font = tkfont.nametofont(style.lookup("Title.TLabel", "font"), root=self.tree)
-            icons = book_status_icons(self.tree, self._book_font.metrics("linespace"))
+            line = max(self._book_font.metrics("linespace"), self._current_font.metrics("linespace"))
+            icons = book_status_icons(self.tree, line)
+            self._pointer_image = book_pointer(self.tree, line)
+            self._current_marker.configure(image=self._pointer_image)
             for tag, icon in icons.items():
                 self.tree.tag_configure(tag, image=icon)
             self._status_icons = icons
             self._icon_width = icons["book_neutral"].width()
+        self._pick_width = max(14, self._book_font.metrics("linespace"), self._current_font.metrics("linespace")) + BOOK_CHECK_GAP
+        self._pick_threshold = self._book_font.measure("书名卷号上…") + self._pick_width + 8
         self._fitted_titles.clear()
         self._fitted_view = None
         self._size_state_column()
 
     def _size_state_column(self):
-        status_width = self._current_font.measure("书" * self._state_chars) + self._icon_width + 8
+        # Reserve the longest normal status. A failure must not move the title or its check target.
+        status_width = self._current_font.measure("写入失败") + self._icon_width + 8
         self.tree.column("state", width=status_width, minwidth=status_width)
         self._table_threshold = self._book_font.measure("书" * 14 + ".pdf") + status_width + 12
         if self.tree.winfo_width() > 1:
@@ -305,7 +299,64 @@ class BookWorkspace:
         available = max(tree.column("#0", "minwidth"), width - tree.column("state", "width") - 4)
         if tree.column("#0", "width") > available:
             tree.column("#0", width=available)
+        self._sync_pick_mode()
         self._queue_title_fit(resized=True)
+
+    def _toggle_picks(self):
+        self._pick_mode.set(not self._show_picks)
+        self._pin_pick_mode()
+
+    def _pin_pick_mode(self):
+        self._pick_override = self._pick_mode.get()
+        self._sync_pick_mode()
+
+    def _sync_pick_mode(self):
+        # Automatic checks only use room left over after fitting a useful title.
+        show = self._pick_override
+        if show is None:
+            show = self._has_batch and self.tree.column("#0", "width") >= self._pick_threshold
+        style = "Multi.BookList.Treeview" if show else (
+            "Batch.BookList.Treeview" if self._has_batch else "BookList.Treeview")
+        if self.tree.cget("style") != style:
+            self.tree.configure(style=style)
+        if show != self._show_picks:
+            self._pick_mode.set(show)
+            self._show_picks = show
+            self._fitted_view = None
+            self._queue_title_fit(resized=True)
+
+    def _pick_focused(self, _event):
+        item = self.tree.focus()
+        if item and self.tree.exists(item) and self.tree.bbox(item):
+            self._unfiltered_view = None
+            self.tree.selection_toggle(item)
+        return "break"
+
+    def _check_at(self, event):
+        if not self._show_picks or self.tree.identify_column(event.x) != "#0":
+            return
+        item = self.tree.identify_row(event.y)
+        box = self.tree.bbox(item, "#0") if item else None
+        if box and box[0] <= event.x < box[0] + self._pick_width + 5:
+            return item
+
+    def _pick_book(self, event):
+        item = self._check_at(event)
+        if item:
+            # Keep the hit target stable even when only one book remains selected.
+            self._pick_override = True
+            self.tree.focus_set()
+            self.tree.focus(item)
+            self._unfiltered_view = None
+            self.tree.selection_toggle(item)
+            return "break"
+
+    def _double_click_book(self, event):
+        if self._check_at(event):
+            return "break"
+        if self.tree.identify_row(event.y):
+            self.open_book()
+            return "break"
 
     def _queue_title_fit(self, *, resized=False):
         # A scrollbar can disappear during the first layout. Use the final cell
@@ -329,24 +380,40 @@ class BookWorkspace:
             return
         self._fitted_view = view
         self._mark_selection()
+        labels = defaultdict(list)
         for iid, cell in visible_cells(tree, "#0"):
             name, _, title, current = self._displayed[iid]
             font = self._current_font if current else self._book_font
-            width = cell[2] - 8
+            width = cell[2] - 8 - (self._pick_width if self._show_picks else 0)
             variant = self._name_variants.get(iid)
             prefix = self._prefix_lengths.get(variant or title, 0)
             signature = (width, self._compact_list, prefix, variant)
-            if self._fitted_titles.get(iid) == signature:
-                continue
-            self._fitted_titles[iid] = signature
-            if variant:
+            cached = self._fitted_titles.get(iid)
+            if cached and cached[0] == signature:
+                value = cached[1]
+            elif variant:
                 value = fit_book_title(variant, font, width, max(prefix, len(title) + 3))
             elif not self._compact_list and font.measure(name) <= width:
                 value = name
             else:
                 value = fit_book_title(title, font, width, prefix)
-            if tree.item(iid, "text") != value:
-                tree.item(iid, text=value)
+            labels[value].append((iid, signature, font))
+        # Collisions at very small widths only need a tie-breaker for the
+        # visible rows. Keep their measured title for the next scroll.
+        for value, rows in labels.items():
+            for iid, signature, font in rows:
+                text = value
+                if len(rows) > 1 or value == "…":
+                    width = signature[0]
+                    marker = f"#{iid}"
+                    if font.measure(marker) <= width:
+                        text = fit_book_title(f"{marker} {value}", font, width)
+                        if not text.startswith(marker):
+                            text = marker
+                previous = self._fitted_titles.get(iid)
+                self._fitted_titles[iid] = (signature, value, text)
+                if (previous[2] if previous else tree.item(iid, "text")) != text:
+                    tree.item(iid, text=text)
 
     def _hover_book(self, iid):
         if iid == self._hovered:
@@ -442,6 +509,7 @@ class BookWorkspace:
         rows = [self.rows[i] for i in self.tree.selection() if i in self.rows]
         active = self._active_ids()
         idle = [row for row in rows if row["id"] not in active]
+        self.tasks_menu.entryconfigure("开始所选", accelerator=f"可启动 {len(idle)} 本" if rows else "")
         enabled = [(self.menu, "书籍详情", len(rows) == 1), (self.menu, "识别任务", bool(rows)),
                    (self.tasks_menu, "开始所选", bool(idle)),
                    (self.tasks_menu, "任务设置…", bool(rows) and len(idle) == len(rows)),
@@ -463,7 +531,8 @@ class BookWorkspace:
 
     def show(self):
         try:
-            if self.tree is None:
+            first_open = self.tree is None
+            if first_open:
                 preferences = dict(self.db.execute(
                     "SELECT name,value FROM preferences WHERE name IN ('dock_side','prefer_exterior','dock_width')"))
                 self.dock.side = "right" if preferences.get("dock_side") == "right" else "left"
@@ -473,7 +542,7 @@ class BookWorkspace:
                 self._build()
             self.dock.set_open(True)
             self.refresh()
-            if not self.tree.selection():
+            if first_open and not self.tree.selection():
                 prior = self.db.execute("SELECT value FROM preferences WHERE name='selection'").fetchone()
                 if prior and prior[0] in self.tree.get_children():
                     self._saved_selection = prior[0]
@@ -526,6 +595,8 @@ class BookWorkspace:
     def remember_selection(self, _event=None):
         self._clear_pointer()
         selected = self.tree.selection()
+        if self._unfiltered_view and selected != self._filtered_selection:
+            self._unfiltered_view = None
         self._line_book = selected[0] if len(selected) == 1 else None
         self._mark_selection(animate=True)
         if self._selection_after is not None:
@@ -540,13 +611,21 @@ class BookWorkspace:
         if self.tree is None or not self.tree.winfo_exists():
             return
         selected = self.tree.selection()
-        if not selected or selected[0] == self._saved_selection:
+        # Filtering temporarily detaches rows. Only a deliberate selection change
+        # should replace or clear the book remembered for the next session.
+        if self._unfiltered_view is not None and selected == self._filtered_selection:
+            selected = self._unfiltered_view[0]
+        current = next((iid for iid in selected if iid in self.rows), None)
+        if current == self._saved_selection:
             return
         try:
             with self.db as db:
                 before = db.total_changes
-                db.execute("INSERT OR REPLACE INTO preferences VALUES('selection',?)", (selected[0],))
-            self._saved_selection = selected[0]
+                if current is None:
+                    db.execute("DELETE FROM preferences WHERE name='selection'")
+                else:
+                    db.execute("INSERT OR REPLACE INTO preferences VALUES('selection',?)", (current,))
+            self._saved_selection = current
             if self._last_revision and self._last_revision[0] == before:
                 # This transaction touched preferences only. External changes still affect data_version.
                 self._last_revision = (db.total_changes, *self._last_revision[1:])
@@ -581,6 +660,9 @@ class BookWorkspace:
     def _show_detail(self):
         selection = self.tree.selection()
         count = len(selection)
+        if self._has_batch != (count > 1):
+            self._has_batch = count > 1
+            self._sync_pick_mode()
         total = len(self.rows)
         if self._search_terms or self._shelf_scope.get() != "全部书籍":
             matches = len(self.tree.get_children())
@@ -594,11 +676,25 @@ class BookWorkspace:
             else:
                 self._count_label.grid_remove()
         if count:
-            action = "打开校对" if count == 1 else "开始所选"
+            action, disabled = "打开校对", False
+            if count == 1:
+                self._action_tip.text = "打开所选书校对。也可双击书名或按 Enter。"
+            else:
+                active = self._active_ids()
+                modes = [self.rows[i]["mode"] for i in selection if i in self.rows and int(i) not in active]
+                available = len(modes)
+                disabled = not modes
+                if not available:
+                    action = "已在处理"
+                elif len(set(modes)) == 1:
+                    task = {LOCAL: "识别", REVIEW: "AI 复核", VISION: "AI 识别"}[modes[0]]
+                    action = f"{task} {available} 本" + ("…" if modes[0] != LOCAL else "")
+                else:
+                    action = f"预览 {available} 项…"
+                self._action_tip.text = (f"本地 {modes.count(LOCAL)} 本 · AI {available - modes.count(LOCAL)} 本"
+                                         f" · 已在处理 {count - available} 本。不会写入 PDF。")
             if self._selection_action.cget("text") != action:
                 self._selection_action.configure(text=action)
-            active = self._active_ids() if count > 1 else set()
-            disabled = bool(active) and all(int(i) in active for i in selection)
             if self._selection_action.instate(["disabled"]) != disabled:
                 self._selection_action.state(["disabled" if disabled else "!disabled"])
             if not self._selection_action.winfo_manager():
@@ -663,12 +759,18 @@ class BookWorkspace:
             self._search_after = None
         terms = tuple(self.search_text.get().casefold().split())
         scope = self._shelf_scope.get()
-        if (terms or scope != "全部书籍") and self._unfiltered_view is None:
-            self._unfiltered_view = (self.tree.selection(), self.tree.focus(), self.tree.yview()[0])
+        filtered = bool(terms) or scope != "全部书籍"
+        # Tk queues selection events. A key or a click can clear the last pick
+        # just before Escape, whereas detaching a hidden book is not a user edit.
+        picked = self.tree.selection()
+        if self._unfiltered_view and picked != self._filtered_selection:
+            self._unfiltered_view = None
+        if filtered and self._unfiltered_view is None:
+            self._unfiltered_view = (picked, self.tree.focus(), self.tree.yview()[0])
         self._search_terms = terms
         self._fitted_view = None
         previous = self.tree.get_children()
-        if terms or scope != "全部书籍":
+        if filtered:
             visible = []
             for iid, (_, status, _, _) in self._displayed.items():
                 text = (self.rows[iid]["pdf"] + " " + status).casefold()
@@ -678,12 +780,8 @@ class BookWorkspace:
         else:
             visible = list(self._displayed)
         groups = defaultdict(list)
-        chars = 3
         for iid in visible:
-            _, status, title, _ = self._displayed[iid]
-            groups[title].append(iid)
-            if status != "载入目录中":
-                chars = max(chars, len(status))
+            groups[self._displayed[iid][2]].append(iid)
         self._name_variants = {}
         titles = []
         for title, ids in groups.items():
@@ -691,46 +789,36 @@ class BookWorkspace:
                 titles.append(title)
                 continue
             paths = [Path(self.rows[i]["pdf"]) for i in ids]
-            for iid, label in zip(ids, _book_suffixes(paths)):
+            for iid, label in zip(ids, book_suffixes(paths)):
                 variant = f"{title} · {label}"
                 self._name_variants[iid] = variant
                 titles.append(variant)
         # Include the suffix when looking for the first distinguishing character.
-        titles.sort()
-        self._prefix_lengths = {}
-        for first, second in zip(titles, titles[1:]):
-            if first[:1] == second[:1]:
-                length = len(commonprefix((first, second)))
-                self._prefix_lengths[first] = max(length, self._prefix_lengths.get(first, 0))
-                self._prefix_lengths[second] = length
-        if chars != self._state_chars:
-            self._state_chars = chars
-            self._size_state_column()
+        self._prefix_lengths = shared_prefixes(titles)
         if tuple(visible) != previous:
             self._clear_pointer()
             visible_ids = set(visible)
-            hidden = [iid for iid in self.tree.selection() if iid not in visible_ids]
+            hidden = [iid for iid in picked if iid not in visible_ids]
             if hidden:
                 self.tree.selection_remove(*hidden)
             if self.tree.focus() not in visible_ids:
                 self.tree.focus("")
             self.tree.set_children("", *visible)
-        if not terms and scope == "全部书籍" and self._unfiltered_view is not None:
+        was_filtered = self._filtered_selection is not None
+        self._filtered_selection = self.tree.selection() if filtered else None
+        if not filtered and self._unfiltered_view is not None:
             selected, focus, y = self._unfiltered_view
             self._unfiltered_view = None
-            current = set(self.tree.selection())
-            if not current or current == set(selected).intersection(previous):
-                self.tree.selection_set([iid for iid in selected if iid in self.rows])
-                if focus in self.rows:
-                    self.tree.focus(focus)
-                self.tree.yview_moveto(y)
-            else:
-                self.tree.see(self.tree.selection()[0])
+            self.tree.selection_set([iid for iid in selected if iid in self.rows])
+            if focus in self.rows:
+                self.tree.focus(focus)
+            self.tree.yview_moveto(y)
+        elif was_filtered and not filtered and picked and tuple(visible) != previous:
+            self.tree.see(picked[0])
         if visible:
             if self._empty.winfo_manager():
                 self._empty.place_forget()
         else:
-            filtered = bool(terms) or scope != "全部书籍"
             self._empty_title.configure(text="没有匹配的书" if filtered else "拖入书籍")
             self._empty_hint.configure(text="试试书名或状态" if filtered else "可一次添加多本 PDF")
             if filtered:
@@ -779,20 +867,30 @@ class BookWorkspace:
         if not self.dock.visible or self.tree is None:
             return
         db = self.db
-        revision = (db.total_changes, db.execute("PRAGMA data_version").fetchone()[0], tuple(self.live.items()),
-                    tuple(self.running), len(self.pending), self.current_book_id)
-        if revision == self._last_revision:
-            return
-        self._last_revision = revision
         active_ids = self._active_ids()
-        self.rows = {str(r["id"]): r for r in db.execute("""
-            SELECT b.id,pdf,mode,first,last,status,s.review,s.writing FROM books b
-            LEFT JOIN book_steps s ON b.id=s.book_id ORDER BY b.id""")}
-        for iid in self._displayed.keys() - self.rows.keys():
-            self.tree.delete(iid)
-            del self._displayed[iid]
-            self._fitted_titles.pop(iid, None)
-        for iid, r in self.rows.items():
+        revision = (db.total_changes, db.execute("PRAGMA data_version").fetchone()[0], self.live.copy(),
+                    active_ids, self.current_book_id)
+        previous = self._last_revision
+        if revision == previous:
+            return
+        if previous is None or revision[:2] != previous[:2]:
+            rows = {str(r["id"]): r for r in db.execute("""
+                SELECT b.id,pdf,mode,first,last,status,s.review,s.writing FROM books b
+                LEFT JOIN book_steps s ON b.id=s.book_id ORDER BY b.id""")}
+            names_changed = previous is None or self.rows.keys() != rows.keys() or any(
+                self.rows[i]["pdf"] != row["pdf"] for i, row in rows.items())
+            self.rows = rows
+            for iid in self._displayed.keys() - rows.keys():
+                self.tree.delete(iid)
+                del self._displayed[iid]
+                self._fitted_titles.pop(iid, None)
+        else:
+            # Changing focus / live progress does not invalidate a thousand bibliographic labels.
+            names_changed = False
+            affected = (previous[3] ^ active_ids) | {previous[4], self.current_book_id}
+            affected.update(book for book, _ in previous[2].keys() | self.live.keys())
+            rows = {str(i): self.rows[str(i)] for i in affected if str(i) in self.rows}
+        for iid, r in rows.items():
             review, writing = self._steps(r)
             state = r["status"]
             if r["id"] in active_ids:
@@ -813,25 +911,40 @@ class BookWorkspace:
             elif "中断" in state:
                 state = "已中断"
             current = r["id"] == self.current_book_id
+            old = self._displayed.get(iid)
+            if not names_changed and old[1] == state and old[3] == current:
+                continue
             path = Path(r["pdf"])
             values = (path.name, state, citation_parts(path.stem)[2], current)
-            if self._displayed.get(iid) != values:
+            if old == values:
+                continue
+            if old is None or old[0] != path.name or old[3] != current:
                 self._fitted_titles.pop(iid, None)
-                if iid == self._hovered:
-                    self._clear_pointer()
-                label = "载入中" if state == "载入目录中" else state
+                self._fitted_view = None
+            if iid == self._hovered:
+                self._clear_pointer()
+            label = "载入中" if state == "载入目录中" else state
+            tags = [_status_tag(state)]
+            if current:
+                tags.append("active_book")
+            if tags[0] == "book_error":
+                tags.append("file_error")
+            if old is None:
                 title = values[2] if self._compact_list else values[0]
-                tags = [_status_tag(state)]
-                if current:
-                    tags.append("active_book")
-                if "失败" in state or "中断" in state:
-                    tags.append("file_error")
-                if iid not in self._displayed:
-                    self.tree.insert("", "end", iid=iid, text=title, values=(path.name, label), tags=tags)
-                else:
-                    self.tree.item(iid, values=(path.name, label), tags=tags)
+                self.tree.insert("", "end", iid=iid, text=title, values=(path.name, label), tags=tags)
+            elif old[:2] == values[:2]:
+                self.tree.item(iid, tags=tags)
+            else:
+                self.tree.item(iid, values=(path.name, label), tags=tags)
             self._displayed[iid] = values
-        self._apply_search()
+        self._last_revision = revision
+        if names_changed or self._search_terms or self._shelf_scope.get() != "全部书籍":
+            self._apply_search()
+        else:
+            self._show_detail()
+            self._mark_selection()
+            if self._fitted_view is None:
+                self._queue_title_fit()
 
     def changed(self):
         if self.dock.visible and self.refresh_after is None:
@@ -913,12 +1026,12 @@ class BookWorkspace:
 
     def recent_draft(self):
         try:
-            return self.registry.recent_draft()
+            return self.registry.recent_draft(with_position=True)
         except (OSError, sqlite3.Error) as error:
             self.report(f"无法读取最近的校对记录：{error}")
             return None
 
-    def mark(self, pdf, stage, text, *, active=False, book_id=None, remember_draft=False):
+    def mark(self, pdf, stage, text, *, active=False, book_id=None, remember_draft=False, draft_index=None):
         try:
             book_id = self.registry.id_for(pdf, book_id)
             if book_id < 0:
@@ -928,7 +1041,8 @@ class BookWorkspace:
                 self.live[key] = text
             else:
                 self.live.pop(key, None)
-                self.registry.mark(pdf, book_id=book_id, remember_draft=remember_draft, **{stage: text})
+                self.registry.mark(pdf, book_id=book_id, remember_draft=remember_draft,
+                                   draft_index=draft_index, **{stage: text})
             self.changed()
         except (OSError, sqlite3.Error) as error:
             self.report(f"书籍状态未保存：{error}")
@@ -1057,7 +1171,8 @@ class BookWorkspace:
 
     def start(self, *, restart_ai=False):
         active = self._active_ids()
-        books = [b for b in self.selected() if b["id"] not in active and (not restart_ai or b["mode"] != LOCAL)]
+        chosen = self.selected()
+        books = [b for b in chosen if b["id"] not in active and (not restart_ai or b["mode"] != LOCAL)]
         if not books:
             if restart_ai:
                 self.report("请选择已设置 AI 任务的空闲书籍。")
@@ -1071,6 +1186,8 @@ class BookWorkspace:
             if not all(credentials[:2]):
                 self.open_settings("service", lambda: self.start(restart_ai=restart_ai))
                 return
+            local = len(books) - len(ai)
+            running = sum(b["id"] in active for b in chosen)
             lines, skipped = [], []
             for b in ai:
                 try:
@@ -1101,6 +1218,8 @@ class BookWorkspace:
             else:
                 title = "在本机处理"
                 lines.append(f"\n将在本机处理 {len(books)} 本书，本次不发送书页。继续？")
+            lines.insert(0, f"本地 {local} 本 · 发送到 AI {len(sending)} 本 · 复用已有结果 {len(books)-local-len(sending)} 本"
+                            + (f" · 处理中的 {running} 本不重复启动" if running else ""))
             if not messagebox.askyesno(title, "\n".join(lines), parent=self.window):
                 return
         from ai_checkpoints import book_lock

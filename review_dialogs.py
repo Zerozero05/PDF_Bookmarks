@@ -178,33 +178,96 @@ def show_issues(parent, draft, on_locate, *, numbering_style=None, require_confi
     return window.show()
 
 
-def show_mapping_preview(parent, draft, mapping, on_apply=None):
+def chapter_index(parent, entries, chapters, locate, close):
+    """Temporarily use the existing directory viewport. No separate window or persistent list."""
+    frame = ttk.Frame(parent, style="Paper.TFrame")
+    frame.place(relwidth=1, relheight=1)
+    frame.lift()
+    frame.columnconfigure(0, weight=1)
+    frame.rowconfigure(1, weight=1)
+    hint = ttk.Label(frame, text="按疑点数排列 · 点击或按 Enter 定位 · Esc 返回", style="PaperDetail.TLabel")
+    hint.grid(row=0, column=0, columnspan=2, sticky="ew", padx=(6, 78), pady=5)
+    hint.bind("<Configure>", lambda e: hint.configure(wraplength=max(80, e.width)))
+    back = ttk.Button(frame, text="返回", command=close, style="Sheet.TButton", width=5)
+    back.grid(row=0, column=0, columnspan=2, sticky="e", padx=5, pady=3)
+    back.bind("<Escape>", close)
+    tree = ttk.Treeview(frame, columns=("title", "issues", "errors"), show="headings",
+                        selectmode="browse", style="Review.Treeview")
+    tree.grid(row=1, column=0, sticky="nsew")
+    for key, label, width in (("title", "章节 · 目录序号", 150), ("issues", "疑点 / 匹配", 100), ("errors", "需修正", 78)):
+        align = "w" if key == "title" else "e"
+        tree.heading(key, text=label, anchor=align)
+        tree.column(key, width=width, minwidth=60, stretch=key == "title", anchor=align)
+    bar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+    bar.grid(row=1, column=1, sticky="ns")
+    tree.configure(yscrollcommand=bar.set)
+    targets = {}
+    for chapter in chapters:
+        iid = str(chapter.root)
+        targets[iid] = chapter.first
+        title = f"{chapter.root+1}　{entries[chapter.root].title}"
+        tree.insert("", "end", iid=iid, values=(title, f"{chapter.total} / {chapter.matched}", chapter.errors))
+
+    def jump(event):
+        iid = tree.identify_row(event.y) if event.type == tk.EventType.ButtonRelease else tree.focus()
+        if iid and targets[iid] is not None:
+            locate(targets[iid])
+        elif iid:
+            hint.configure(text="这一章的匹配项未发现本地规则疑点。Esc 返回。")
+        return "break"
+
+    tree.bind("<Return>", jump)
+    tree.bind("<ButtonRelease-1>", jump)
+    tree.bind("<Escape>", close)
+    if chapters:
+        first = str(chapters[0].root)
+        tree.selection_set(first)
+        tree.focus(first)
+    else:
+        hint.configure(text="当前筛选没有匹配项。Esc 返回后可调整范围。")
+    tree.focus_set()
+    return frame
+
+
+def show_mapping_preview(parent, draft, mapping, on_apply=None, *, include_manual=False):
     # Validate before opening a new window; callers retain their existing draft
     # and show an invalid mapping at its original input field.
-    preview = preview_mapping(draft, mapping)
-    window = ReviewWindow(parent, "页码映射影响预览", "此窗口只展示影响；没有印刷页的手工目标页保持原样。真正应用后，所有参与映射的条目都需核对。")
+    preview = preview_mapping(draft, mapping, include_manual=include_manual, preserve_points=True)
+    note = "只重算能定位到有效页的手改项。" if include_manual else "保留单独定位的页码。"
+    window = ReviewWindow(parent, "页码映射影响预览", f"{note}无印刷页的条目保持原样。参与重算的条目需要重新核对。")
     window.preview = preview
     window.mapping = deepcopy(mapping)
-    tree = window.table((("row", "目录项", 65), ("title", "标题", 280), ("before", "原 PDF 页", 90),
-                         ("after", "新 PDF 页", 90), ("confirmed", "原确认状态", 100)))
-    for number, sample in enumerate(preview.samples):
-        tree.insert("", "end", iid=str(number), values=(sample.index + 1, sample.title, _page(sample.before),
-                    _page(sample.after), "原已确认" if sample.was_confirmed else "待核对"))
+    tree = window.table((("row", "目录项", 65), ("title", "标题", 234), ("printed", "印刷页", 70),
+                         ("before", "原 PDF 页", 90), ("after", "新 PDF 页", 90), ("confirmed", "原确认状态", 100)))
+    rows = preview.protected + preview.samples
+    for number, sample in enumerate(rows):
+        kept = number < len(preview.protected)
+        tree.insert("", "end", iid=str(number), values=(sample.index + 1, sample.title, sample.printed, _page(sample.before),
+                    _page(sample.before if kept else sample.after),
+                    "保留定位" if kept else "原已确认" if sample.was_confirmed else "待核对"))
 
     def selected(event=None):
         selection = tree.selection()
         if selection:
-            sample = preview.samples[int(selection[0])]
-            window.set_detail(f"第 {sample.index + 1} 项 · {sample.title}\n原 PDF 页 {_page(sample.before)} → 新 PDF 页 {_page(sample.after)}\n"
+            index = int(selection[0])
+            sample = rows[index]
+            if index < len(preview.protected):
+                reason = ("新规则未覆盖此页或超出 PDF 范围。请先调整映射。" if sample.after is None else
+                          f"按新规则会得到 PDF {sample.after}。如需一起重算，请勾选「也重算手改页」后重新预览。")
+                window.set_detail(f"第 {sample.index + 1} 项 · {sample.title}\n印刷 {sample.printed} · 保留 PDF {sample.before} 和原确认状态。\n{reason}")
+                return
+            offset = f" · 新偏移 {sample.after - sample.printed:+d}" if sample.after else " · 待定位"
+            window.set_detail(f"第 {sample.index + 1} 项 · {sample.title}\n印刷 {sample.printed} · PDF {_page(sample.before)} → {_page(sample.after)}{offset}\n"
                               + ("原已确认，应用后须重新确认。" if sample.was_confirmed else "原为待核对，应用后继续待核对。"))
 
     tree.bind("<<TreeviewSelect>>", selected)
-    window.status.set(f"目标页改变 {preview.changed} 项 · 原已确认需重核 {preview.needs_review} 项 · 未覆盖 {preview.uncovered} 项 · 越界 {preview.out_of_range} 项。上方最多展示 5 项样例。")
+    kept = f"保留定位 {len(preview.protected)} 项 · " if preview.protected else ""
+    window.status.set(f"{kept}目标页改变 {preview.changed} 项 · 需重核 {preview.needs_review} 项 · 未覆盖 {preview.uncovered} 项 · 越界 {preview.out_of_range} 项。重算样例最多 5 项。")
     if on_apply is not None:
         window.apply_button = ttk.Button(window.footer, text="应用此映射", style="Accent.TButton",
             command=lambda: window.commit(on_apply, deepcopy(window.mapping)))
         window.apply_button.pack(side="right", padx=(0, 8))
-    if preview.samples:
+    if rows:
         tree.selection_set("0")
         selected()
     else:

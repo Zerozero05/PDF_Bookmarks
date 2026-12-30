@@ -12,11 +12,11 @@ from dataclasses import dataclass, replace
 import math
 import re
 
-from bookmarks_core import BookmarkError
+from bookmarks_core import BookmarkError, normalized_mapping, page_mapper
 from bookmark_destinations import label_rules, target_point
 from toc_generation import (Draft, DraftEntry, _CHAPTER, _FRONT, _LEVEL_ROOT, _PART,
-                            _ROOT, _heading_number, _level, _mapped, _mapping,
-                            _spaced_generated_title, apply_mapping, section_titles)
+                            _ROOT, _heading_number, _level,
+                            _spaced_generated_title, apply_mapping, mapping_rows, section_titles)
 
 
 class StaleRecognition(BookmarkError):
@@ -40,6 +40,7 @@ class MappingSample:
     before: int | None
     after: int | None
     was_confirmed: bool
+    printed: int
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,7 @@ class MappingPreview:
     uncovered: int
     out_of_range: int
     samples: tuple[MappingSample, ...]
+    protected: tuple[MappingSample, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -91,6 +93,33 @@ class RecognitionDiff:
                 and draft.mapping == self.mapping and tuple(draft.entries) == self.base_entries
                 and (tuple(draft.source_titles) if draft.source_titles is not None else None) == self.base_source_titles)
 
+    def has_line(self, record):
+        """A whole crop, or a whole page returned as a box, cannot localise a line."""
+        box = record.source_rect
+        return bool(_positive(record.source_page) and record.source_page <= self.page_count and box
+                    and box != self.source_rect and box[3] - box[1] <= .16)
+
+    def evidence(self, record, ai):
+        # State what is observable. A matching page number need not be independent evidence.
+        old, new = record.before, record.after
+        entry = new or old
+        source = f"第 {record.source_page} 页行框" if self.has_line(record) else "未定位原行"
+        title = "草稿标题" if not new else "AI 标题建议" if ai else "本地识别标题"
+        if old and new and old.title == new.title:
+            title = "标题未变"
+        page = entry.pdf_page
+        if not _positive(page) or page > self.page_count:
+            basis = "PDF 页待定位"
+        elif not new:
+            basis = f"草稿 PDF 第 {page} 页"
+        elif self.mapping and _positive(entry.printed_page) and page_mapper(self.mapping)(entry.printed_page) == page:
+            basis = f"符合映射 {entry.printed_page} → {page}"
+        elif old and old.pdf_page == page:
+            basis = f"PDF 第 {page} 页与草稿一致"
+        else:
+            basis = f"候选 PDF 第 {page} 页待核"
+        return f"{title} · {source}　{basis}"
+
 
 def _positive(value):
     return type(value) is int and value > 0
@@ -109,6 +138,77 @@ def hierarchy_issues(entries):
                     "层级跳级：首项须为 1，后续最多增加一级。"))
             previous = entry.level
     return issues
+
+
+def outline_parents(levels):
+    """Nearest shallower row in the complete preorder, including collapsed branches."""
+    parents, stack = [], []
+    for index, level in enumerate(levels):
+        while stack and levels[stack[-1]] >= level:
+            stack.pop()
+        parents.append(stack[-1] if stack else None)
+        stack.append(index)
+    return parents
+
+
+def level_preview(entries, indices, anchor, levels, fits):
+    """Describe the proposed hierarchy, including unselected rows that gain a new parent."""
+    before = outline_parents([entry.level for entry in entries])
+    after = outline_parents(levels)
+    chosen = set(indices)
+    moved = [i for i, (a, b) in enumerate(zip(before, after)) if a != b and i not in chosen]
+
+    def label(index, size):
+        if index is None:
+            return "顶层"
+        item = f"第 {index+1} 项"
+        if not size:
+            return item
+        title = " ".join(entries[index].title.split())
+        return f"{item}「{title[:size]}{'…' if len(title) > size else ''}」"
+
+    # Fit complete relationships before spending space on individual titles.
+    start = f"选 {len(chosen)} 项 · 第 {anchor+1} 项 " if len(chosen) > 1 else ""
+    for size in (16, 9, 5, 0):
+        text = start + f"{levels[anchor]} 级 · 上级 {label(after[anchor], size)}"
+        if moved:
+            parent = after[moved[0]]
+            text += f" · 未选{label(moved[0], size)}"
+            text += "也转到此上级" if parent == after[anchor] else "改属" + label(parent, 0)
+            if len(moved) > 1:
+                text += f"（另 {len(moved)-1} 项受影响）"
+        if fits(text):
+            break
+    return text
+
+
+@dataclass
+class ChapterIssues:
+    root: int
+    matched: int = 0
+    total: int = 0
+    errors: int = 0
+    first: int | None = None
+
+
+def issue_chapters(entries, scope, issues, errors):
+    """Group by top-level position, not title. Each in-scope problem row counts once."""
+    chapters = []
+    for index, entry in enumerate(entries):
+        if index == 0 or entry.level == 1:
+            root = index
+        if index not in scope:
+            continue
+        if not chapters or chapters[-1].root != root:
+            chapters.append(ChapterIssues(root))
+        row = chapters[-1]
+        row.matched += 1
+        if index in issues:
+            row.total += 1
+            row.errors += index in errors
+            if row.first is None:
+                row.first = index
+    return sorted(chapters, key=lambda row: (-row.total, -row.errors))
 
 
 def _parents(entries, groups=None):
@@ -147,7 +247,7 @@ def diagnose_draft(draft, *, numbering_style=None, require_confirmation=True):
     # Reuse validation rather than maintaining a second segment-map contract.
     if draft.mapping is not None:
         try:
-            _mapping(draft.mapping, draft.page_count)
+            normalized_mapping(draft.mapping, draft.page_count)
         except BookmarkError as error:
             issues.append(ReviewIssue(None, "error", "page", "invalid_mapping", str(error)))
     if draft.page_labels is not None:
@@ -244,7 +344,7 @@ def diagnose_draft(draft, *, numbering_style=None, require_confirmation=True):
     return issues
 
 
-def preview_mapping(draft, mapping, *, sample_limit=5):
+def preview_mapping(draft, mapping, *, sample_limit=5, include_manual=False, preserve_points=False):
     """Preview exactly what apply_mapping does; never alter the source draft.
 
     ``needs_review`` counts previously confirmed entries which lose confirmation,
@@ -252,21 +352,34 @@ def preview_mapping(draft, mapping, *, sample_limit=5):
     """
     if type(sample_limit) is not int or sample_limit < 0:
         raise ValueError("样例数量必须是非负整数。")
-    mapped = deepcopy(draft)
-    apply_mapping(mapped, mapping)
+    clean = normalized_mapping(mapping, draft.page_count)
     changed = needs_review = uncovered = out_of_range = 0
-    samples = []
-    for index, (before, after) in enumerate(zip(draft.entries, mapped.entries)):
-        if before.printed_page is None:
-            continue
-        raw = _mapped(before.printed_page, mapped.mapping)
-        changed += before.pdf_page != after.pdf_page
+    samples, boundaries = {}, {}
+    previous = None
+    protected = {}
+    rows = mapping_rows(draft, clean, protected=protected, include_manual=include_manual,
+                        preserve_points=preserve_points)
+    for index, raw, after in rows:
+        before = draft.entries[index]
+        changed += before.pdf_page != after
         needs_review += before.confirmed is True
         uncovered += raw is None
         out_of_range += raw is not None and not 1 <= raw <= draft.page_count
+        # Reserve paired examples where the rule changes instead of always showing chapter 1.
+        offset = None if after is None else after - before.printed_page
+        if previous and offset != previous[2] and len(boundaries) + 2 <= sample_limit:
+            boundaries[previous[0]] = previous[1]
+            boundaries[index] = after
+        previous = index, after, offset
         if len(samples) < sample_limit:
-            samples.append(MappingSample(index, before.title, before.pdf_page, after.pdf_page, before.confirmed is True))
-    return MappingPreview(changed, needs_review, uncovered, out_of_range, tuple(samples))
+            samples[index] = after
+    def sample(index, after):
+        row = draft.entries[index]
+        return MappingSample(index, row.title, row.pdf_page, after, row.confirmed is True, row.printed_page)
+
+    examples = tuple(sample(*item) for item in sorted(list((boundaries | samples).items())[:sample_limit]))
+    kept = tuple(sample(i, after) for i, after in protected.items())
+    return MappingPreview(changed, needs_review, uncovered, out_of_range, examples, kept)
 
 
 def _indices(indices, count):
@@ -796,10 +909,54 @@ def respect_editor_choices(diff, deleted, *, preserve_numbering=False, show_dele
     return replace(diff, records=tuple(rows))
 
 
+def changed_fields(record):
+    if record.kind != "change" or record.parent_id or not record.before:
+        return ()
+    old, new = record.before, record.after
+    return tuple(key for key, changed in (
+        ("title", old.title != new.title),
+        ("level", old.level != new.level),
+        ("page", (old.printed_page, old.pdf_page) != (new.printed_page, new.pdf_page)),
+    ) if changed)
+
+
+def format_only(record):
+    """Quote shape and redundant spaces can wait. Preserve word boundaries and primes."""
+    if changed_fields(record) != ("title",):
+        return False
+    quotes = str.maketrans("“”‘’", "\"\"''")
+    def normalize(text):
+        return " ".join(text.translate(quotes).split())
+    return normalize(record.before.title) == normalize(record.after.title)
+
+
+def linked_changes(records):
+    """Only link proposals that actually depend on another changing parent."""
+    changes = {r.id for r in records if r.kind in ("change", "new")}
+    neighbours = {}
+    for record in records:
+        if record.id in changes and record.parent_id in changes:
+            neighbours.setdefault(record.id, set()).add(record.parent_id)
+            neighbours.setdefault(record.parent_id, set()).add(record.id)
+    groups = {}
+    for key in neighbours:
+        if key in groups:
+            continue
+        group, stack = set(), [key]
+        while stack:
+            item = stack.pop()
+            if item not in group:
+                group.add(item)
+                stack.extend(neighbours[item] - group)
+        for item in group:
+            groups[item] = group
+    return groups
+
+
 def restrict_change(diff, record, field):
     """Expose one changed field without implicitly accepting sibling edits."""
     from dataclasses import replace
-    if record.kind != "change" or record.parent_id or not record.before:
+    if record.kind != "change" or record.parent_id or not record.before or record.id in linked_changes(diff.records):
         raise ValueError("涉及新增或上级变更，请完整核对。")
     old, new = record.before, record.after
     fields = {"title": ("title",), "level": ("level",), "page": ("pdf_page", "printed_page", "target_point", "reset_point")}[field]

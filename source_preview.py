@@ -5,6 +5,21 @@ import pymupdf
 
 
 def render_source_crop(pdf_path, pdf_page, rect, *, max_width=640, max_height=150, exact=False):
+    return _crop(pdf_path, pdf_page, rect, max_width, max_height, exact).tobytes("png")
+
+
+def render_source_line(pdf_path, pdf_page, rect, *, max_width):
+    """Fit the whole line and retain the readable crop only when the column is narrow."""
+    image = _crop(pdf_path, pdf_page, rect, max_width * 2, 36, False)
+    detail = None
+    if image.width > max_width:
+        detail = image.tobytes("png")
+        height = max(1, round(image.height * max_width / image.width))
+        image = pymupdf.Pixmap(image, max_width, height, None)
+    return image.tobytes("png"), detail
+
+
+def _crop(pdf_path, pdf_page, rect, max_width, max_height, exact):
     if (type(pdf_page) is not int or pdf_page < 1 or not isinstance(rect, (tuple, list))
             or len(rect) != 4 or any(type(v) not in (int, float) or not math.isfinite(v) for v in rect)
             or not 0 <= rect[0] < rect[2] <= 1 or not 0 <= rect[1] < rect[3] <= 1):
@@ -31,4 +46,4 @@ def render_source_crop(pdf_path, pdf_page, rect, *, max_width=640, max_height=15
             ratio = min(max_width / pixmap.width, max_height / pixmap.height)
             pixmap = pymupdf.Pixmap(pixmap, max(1, int(pixmap.width * ratio)),
                                    max(1, int(pixmap.height * ratio)), None)
-        return pixmap.tobytes("png")
+        return pixmap

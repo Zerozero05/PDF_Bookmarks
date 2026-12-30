@@ -132,6 +132,59 @@ class EditorWorkflowTests(unittest.TestCase):
     def draft_files(self):
         return sorted(self.drafts.rglob("*.json")) if self.drafts.exists() else []
 
+    def test_row_notice_expires_without_erasing_a_newer_message(self):
+        self.load()
+        ed = self.editor
+        self.choose(2)
+        ed.confirm_selected()
+        self.root.update()
+        self.assertIn("还需定位", ed.status.get())
+        self.choose(1)
+        self.assertNotIn("还需定位", ed.status.get())
+        self.choose(2)
+        ed.confirm_selected()
+        ed.status.set("未能保存草稿，请检查目录权限。")
+        self.choose(0)
+        self.assertEqual(ed.status.get(), "未能保存草稿，请检查目录权限。")
+        self.choose(2)
+        ed.confirm_selected()
+        ed.target.set("4")
+        ed.update_entry()
+        self.assertNotIn("还需定位", ed.status.get())
+
+    def test_issue_return_preserves_actual_page_scale_and_scroll_not_a_stale_destination(self):
+        self.load()
+        ed = self.editor
+        self.choose(1)
+        ed.preview_page.set("7")
+        ed.show_page()
+        self.spin(lambda: ed._displayed_page == 7)
+        ed.zoom_preview(2)
+        self.spin(lambda: ed._displayed_page == 7 and ed._displayed_token == ed._render_token)
+        self.root.update()
+        ed.canvas.xview_moveto(0.12)
+        ed.canvas.yview_moveto(0.27)
+        before = ed.canvas.xview()[0], ed.canvas.yview()[0]
+        self.assertGreater(min(before), 0)
+        ed._toggle_issue_lane(2)
+        ed.preview_page.set("6")
+        ed.show_page()
+        self.spin(lambda: ed._displayed_page == 6)
+        ed.reset_preview_zoom()
+        ed._toggle_issue_lane()
+        self.spin(lambda: ed._displayed_page == 7)
+        self.root.update()
+        self.assertEqual(ed._index(), 1)
+        self.assertEqual(ed.preview_zoom.get(), "200%")
+        self.assertAlmostEqual(ed.canvas.xview()[0], before[0], delta=0.002)
+        self.assertAlmostEqual(ed.canvas.yview()[0], before[1], delta=0.002)
+        self.assertEqual(ed.draft.entries[1].pdf_page, 3)
+        ed._toggle_issue_lane()
+        ed.draft.entries[1].pdf_page = 4
+        ed._toggle_issue_lane()
+        self.spin(lambda: ed._displayed_page == 4)
+        self.assertEqual(ed.preview_page.get(), "4")
+
     def test_manual_draft_accepts_pending_unknown_targets_without_exporting_json(self):
         self.load()
         expected = self.snapshot()
@@ -255,10 +308,16 @@ class EditorWorkflowTests(unittest.TestCase):
         self.spin(lambda: not self.editor.busy)
         self.assertEqual(self.editor.draft.entries[2].pdf_page, 4)
         self.assertFalse(button.winfo_manager())
+        review = self.editor._review_repairs_button
+        self.assertEqual(review.winfo_manager(), "grid")
+        self.assertEqual(review.cget("text"), "查看补全 1 项")
+        review.invoke()
+        self.assertEqual(self.editor.tree.selection(), ("2",))
         self.assertEqual([e.confirmed for e in self.editor.draft.entries], [e.confirmed for e in before])
         self.editor.undo()
         self.assertEqual(self.editor.draft.entries, before)
         self.assertEqual(button.winfo_manager(), "grid")
+        self.assertFalse(review.winfo_manager())
         self.assertFalse(self.errors)
 
     def test_save_problem_remains_visible_through_review_navigation(self):

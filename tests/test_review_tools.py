@@ -136,6 +136,26 @@ class MappingPreviewTests(unittest.TestCase):
         self.assertEqual((result.changed, result.needs_review), (0, 1))
         self.assertTrue(current.entries[0].confirmed)
 
+    def test_mapping_preview_includes_late_segment_boundary_without_copying_the_draft(self):
+        from unittest.mock import patch
+        current = draft([row(str(p), p) for p in range(1, 81)])
+        mapping = {"segments": [{"printed_start": 61, "printed_end": 80, "pdf_start": 76},
+                                {"printed_start": 1, "printed_end": 60, "pdf_start": 14}]}
+        with patch("review_tools.deepcopy", side_effect=AssertionError("preview should not clone the book")):
+            preview = preview_mapping(current, mapping)
+        self.assertEqual([(s.printed, s.after) for s in preview.samples[-2:]], [(60, 73), (61, 76)])
+        self.assertEqual(len(preview.samples), 5)
+        self.assertEqual(current.entries[60].pdf_page, 61)
+        apply_mapping(current, mapping)
+        self.assertTrue(all(current.entries[s.index].pdf_page == s.after for s in preview.samples))
+
+    def test_invalid_last_page_cannot_leave_a_partially_applied_mapping(self):
+        current = draft([row("甲", 1, confirmed=True), row("乙", -2)])
+        before = deepcopy(current)
+        with self.assertRaises(BookmarkError):
+            apply_mapping(current, {"offset": 1})
+        self.assertEqual(current, before)
+
     def test_uncovered_distinguished_from_out_of_range(self):
         current = draft([row("章", 1), row("节", 10, level=2), row("末", 99)])
         partial = preview_mapping(current, {"segments": [{"printed_start": 1, "printed_end": 2, "pdf_start": 5}]})

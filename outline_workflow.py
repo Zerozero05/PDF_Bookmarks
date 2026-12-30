@@ -2,7 +2,8 @@
 from dataclasses import dataclass
 import re
 
-from toc_generation import DraftEntry, _CHAPTER, _FRONT, _LEVEL_ROOT, _ROOT, _level, _mapped
+from bookmarks_core import page_mapper
+from toc_generation import DraftEntry, _CHAPTER, _FRONT, _LEVEL_ROOT, _ROOT, _level
 
 
 def subtree_end(entries, index):
@@ -23,6 +24,7 @@ def parse_outline(text, mapping, count):
     # A block can be pasted without its parent. Its shallowest numbering
     # becomes relative level 1, then the caller attaches the whole block.
     levels = []
+    map_page = page_mapper(mapping or None)
     for index, line in enumerate(lines, 1):
         body = line.lstrip()
         indent = len(line[:len(line)-len(body)].expandtabs(4))
@@ -34,7 +36,7 @@ def parse_outline(text, mapping, count):
         printed = int(page_text) if page_text.isdecimal() else None
         if printed == 0:
             raise ValueError(f"第 {index} 行的印刷页应大于零。")
-        target = _mapped(printed, mapping) if printed is not None and mapping else None
+        target = map_page(printed) if printed is not None else None
         if target is not None and not 1 <= target <= count:
             target = None
         while indent_stack and indent < indent_stack[-1]:

@@ -19,7 +19,7 @@ import re
 import tempfile
 from time import perf_counter
 
-from bookmarks_core import BookmarkError, inspect_pdf
+from bookmarks_core import BookmarkError, inspect_pdf, normalized_mapping, page_mapper
 from session_cache import pdf_identity
 
 
@@ -142,61 +142,49 @@ def _cancelled(cancel):
         raise BookmarkError("已取消识别；原 PDF 未修改。")
 
 
-def _mapping(mapping, page_count):
-    if not isinstance(mapping, dict) or set(mapping) not in ({"offset"}, {"segments"}):
-        raise BookmarkError("页码映射必须且只能包含 offset 或 segments。")
-    if "offset" in mapping:
-        return {"offset": _integer(mapping["offset"], "offset")}
-    segments = mapping["segments"]
-    if not isinstance(segments, list) or not segments:
-        raise BookmarkError("segments 必须是非空数组。")
-    clean = []
-    for segment in segments:
-        if not isinstance(segment, dict) or set(segment) != {"printed_start", "printed_end", "pdf_start"}:
-            raise BookmarkError("每个分段必须提供 printed_start、printed_end 和 pdf_start。")
-        item = {key: _integer(value, key, positive=True) for key, value in segment.items()}
-        if item["printed_end"] < item["printed_start"]:
-            raise BookmarkError("分段的终止印刷页码不能小于起始页码。")
-        if item["pdf_start"] + item["printed_end"] - item["printed_start"] > page_count:
-            raise BookmarkError("分段映射超出 PDF 页数。")
-        clean.append(item)
-    clean.sort(key=lambda item: item["printed_start"])
-    if any(b["printed_start"] <= a["printed_end"] for a, b in zip(clean, clean[1:])):
-        raise BookmarkError("分段的印刷页码范围不能重叠。")
-    return {"segments": clean}
-
-
-def _mapped(printed, mapping):
-    if mapping is None:
-        return None
-    if "offset" in mapping:
-        return printed + mapping["offset"]
-    for segment in mapping["segments"]:
-        if segment["printed_start"] <= printed <= segment["printed_end"]:
-            return segment["pdf_start"] + printed - segment["printed_start"]
-    return None
-
-
-def apply_mapping(draft, mapping):
-    """Apply an explicit mapping without guessing uncovered or invalid targets."""
-    clean = _mapping(mapping, draft.page_count)
-    targets = []
-    for entry in draft.entries:
+def mapping_rows(draft, clean, *, protected=None, include_manual=False, preserve_points=False):
+    """Return mapped rows and, when requested, separate explicit exceptions."""
+    map_page = page_mapper(clean)
+    previous = page_mapper(draft.mapping) if protected is not None else None
+    for index, entry in enumerate(draft.entries):
         if entry.printed_page is None:
-            targets.append(None)
-        else:
-            printed = _integer(entry.printed_page, "印刷页码", positive=True)
-            target = _mapped(printed, clean)
-            targets.append(target if target is not None and 1 <= target <= draft.page_count else None)
+            continue
+        printed = _integer(entry.printed_page, "印刷页码", positive=True)
+        raw = map_page(printed)
+        target = raw if raw is not None and 1 <= raw <= draft.page_count else None
+        # A valid, explicit location is independent of the book's general rule.
+        # An ordinary mapped page stays eligible, even if its title was edited.
+        if (protected is not None and (not include_manual or target is None)
+                and entry.pdf_page is not None and 1 <= entry.pdf_page <= draft.page_count):
+            # Only the interactive editor locks a page because it has coordinates.
+            # A programmatic remap can move it and must then discard the old point.
+            positioned = entry.reset_point or entry.target_point is not None
+            exception = entry.confidence in ("手工校正", "已导入") and previous(printed) != entry.pdf_page
+            if exception or (preserve_points and positioned):
+                protected[index] = target
+                continue
+        yield index, raw, target
+
+
+def apply_mapping(draft, mapping, *, include_manual=False, preserve_points=False):
+    """Validate all printed pages before changing even the first destination."""
+    clean = normalized_mapping(mapping, draft.page_count)
+    protected = {}
+    rows = mapping_rows(draft, clean, protected=protected, include_manual=include_manual,
+                        preserve_points=preserve_points)
+    targets = [(i, target) for i, _, target in rows]
     draft.mapping = clean
-    for entry, target in zip(draft.entries, targets):
-        if entry.printed_page is not None:
-            if entry.pdf_page != target:
-                entry.target_point = None
-            entry.pdf_page = target
-            entry.confirmed = False
-            entry.confidence = "待确认"
-            entry.note = "已按指定映射计算，请核对目标页。" if target else "此印刷页码未被映射覆盖或目标超出 PDF；请校正。"
+    if protected:
+        draft.preserve_printed_pages = True
+    for index, target in targets:
+        entry = draft.entries[index]
+        if entry.pdf_page != target:
+            entry.target_point = None
+        entry.pdf_page = target
+        entry.confirmed = False
+        entry.confidence = "待确认"
+        entry.note = "已按指定映射计算，请核对目标页。" if target else "此印刷页码未被映射覆盖或目标超出 PDF；请校正。"
+    return len(protected)
 
 
 class OutlineEntryError(BookmarkError):
@@ -205,7 +193,7 @@ class OutlineEntryError(BookmarkError):
         self.index = index
 
 
-def _output_node(entry, previous, page_count, mapping, keep_printed, require_confirmation):
+def _output_node(entry, previous, page_count, map_page, keep_printed, require_confirmation):
     level = _integer(entry.level, "层级", positive=True)
     if level > previous + 1:
         raise BookmarkError("层级跳级，首项须为 1，后续最多增加一级。")
@@ -220,11 +208,12 @@ def _output_node(entry, previous, page_count, mapping, keep_printed, require_con
     if printed is not None:
         _integer(printed, "印刷页码", positive=True)
     node = {"title": entry.title.strip()}
-    if printed is not None and mapping is not None and _mapped(printed, mapping) == target:
+    if printed is not None and map_page(printed) == target:
         node["page"] = printed
     else:
         node["pdf_page"] = target
-        if printed is not None and keep_printed:
+        # Older drafts could contain a hand-edited pair without the draft-wide flag.
+        if printed is not None and (keep_printed or entry.confidence == "手工校正"):
             node["printed_page"] = printed
     if entry.target_point is not None:
         if entry.reset_point:
@@ -242,14 +231,15 @@ def to_toc(draft, *, require_confirmation=True):
     """Serialize valid destinations. Manual review is an independent output policy."""
     if not draft.entries:
         raise BookmarkError("目录为空，请先识别或添加条目。")
-    mapping = _mapping(draft.mapping, draft.page_count) if draft.mapping is not None else None
+    mapping = normalized_mapping(draft.mapping, draft.page_count) if draft.mapping is not None else None
+    map_page = page_mapper(mapping)
     roots, parents = [], []
     previous = 0
     extended = draft.page_labels is not None or any(e.target_point is not None or e.reset_point for e in draft.entries)
     keep_printed = extended or draft.preserve_printed_pages
     for index, entry in enumerate(draft.entries):
         try:
-            node = _output_node(entry, previous, draft.page_count, mapping, keep_printed, require_confirmation)
+            node = _output_node(entry, previous, draft.page_count, map_page, keep_printed, require_confirmation)
         except (BookmarkError, ValueError) as error:
             raise OutlineEntryError(index, str(error)) from error
         level = entry.level
@@ -323,11 +313,46 @@ def load_draft(pdf_path, toc_path, *, trust_imported=True):
                  preserve_printed_pages=data.get("version") == 2)
 
 
+def _ocr_arrays():
+    """Limit only the default OpenBLAS pool during NumPy's first import."""
+    # OCR uses ONNX's own inference threads. On Windows each extra worker in
+    # NumPy's separate BLAS pool can commit 32 MiB even for a one-page scan.
+    key = "OPENBLAS_NUM_THREADS"
+    default = not any(name in os.environ for name in (
+        key, "OPENBLAS_DEFAULT_NUM_THREADS", "GOTO_NUM_THREADS", "OMP_NUM_THREADS"))
+    if default:
+        os.environ[key] = "1"
+    try:
+        import numpy as np
+        return np
+    finally:
+        if default:
+            del os.environ[key]
+
+
 def _engine():
     global _OCR
     if _OCR is None:
         try:
+            np = _ocr_arrays()
             import rapidocr
+
+            class DirectoryOCR(rapidocr.RapidOCR):
+                def run_ocr_steps(self, img, op_record):
+                    # RapidOCR 3.9.2 exposes the original and classified crops
+                    # here, before output filtering. Retain only the comparison.
+                    result = super().run_ocr_steps(img, op_record)
+                    _, classified, recognition, crops = result
+                    aligned = classified.img_list
+                    self.same_orientation = self.mostly_inverted = False
+                    if crops and recognition.txts is not None and aligned is not None and len(crops) == len(aligned):
+                        changed = [not np.array_equal(a, b) for a, b in zip(crops, aligned)]
+                        self.same_orientation = not any(changed)
+                        # Isolated digits (especially 6 and 9) are unreliable angle cues.
+                        wide = [flip for flip, crop in zip(changed, crops) if crop.shape[1] >= 2 * crop.shape[0]]
+                        self.mostly_inverted = sum(wide) >= 3 and sum(wide) * 4 >= len(wide) * 3
+                    return result
+
             models = Path(rapidocr.__file__).parent / "models"
             files = {"Det": "PP-OCRv6_det_small.onnx", "Cls": "ch_ppocr_mobile_v2.0_cls_mobile.onnx", "Rec": "PP-OCRv6_rec_small.onnx"}
             params = {"Global.log_level": "error", "EngineConfig.onnxruntime.intra_op_num_threads": 2, "EngineConfig.onnxruntime.inter_op_num_threads": 1}
@@ -336,7 +361,7 @@ def _engine():
                 if not model.is_file():
                     raise BookmarkError(f"本地 OCR 模型缺失：{name}。请使用完整安装包；不会联网下载。")
                 params[f"{task}.model_path"] = str(model)
-            _OCR = rapidocr.RapidOCR(params=params)
+            _OCR = DirectoryOCR(params=params)
         except BookmarkError:
             raise
         except Exception as error:
@@ -962,12 +987,19 @@ def _recognize_crops(engine, crops, cancel, *, rotate=False):
     return texts, scores
 
 
+def _scan_pixels(pix):
+    """Borrow the rendered page for this pass only; never store the view."""
+    import numpy as np
+
+    data = pix.samples_mv if hasattr(pix, "samples_mv") else pix.samples
+    return np.frombuffer(data, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+
+
 def _refine_ocr_titles(pix, lines, engine, cancel):
     """Re-read image-backed short titles, retaining the original page numbers."""
     from difflib import SequenceMatcher
-    import numpy as np
 
-    image = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+    image = _scan_pixels(pix)
     candidates = []
     for line in lines:
         _cancelled(cancel)
@@ -1066,7 +1098,7 @@ def _recover_leader_rows(pix, lines, engine, cancel):
         return lines
     heights = sorted(line.height for line in lines)
     height = heights[len(heights) // 2]
-    image = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+    image = _scan_pixels(pix)
     _, ink = cv2.threshold(cv2.cvtColor(image, cv2.COLOR_RGB2GRAY), 0, 255,
                           cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
     _, labels, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
@@ -1173,8 +1205,7 @@ def _merged_column_probe(lines, pix):
                 evidence.append((line, int(matches[0][1]), int(matches[1][1])))
     if len(evidence) < 2:
         return None
-    pixels = np.frombuffer(pix.samples_mv if hasattr(pix, "samples_mv") else pix.samples,
-                           dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+    pixels = _scan_pixels(pix)
     width = pixels.shape[1]
     start, end = int(width*.28), int(width*.72)
     if end <= start:
@@ -1196,18 +1227,53 @@ def _merged_column_probe(lines, pix):
     return start + (a+b)/2, evidence
 
 
-def _ocr_lines(pix, cancel=None, *, column_mode="auto", split=None):
+def _folio_order(parsed):
+    pages = [page for _, page, _, _ in parsed if page is not None]
+    return pages, sum(a > b for a, b in zip(pages, pages[1:]))
+
+
+def _inverted_toc(pix, lines, cancel, column_mode, split):
+    """Fix a page scanned upside down without changing its PDF or evidence coordinates."""
+    # Per-word classification can make words legible but leave chapter numbers
+    # where the page numbers should be. Keep a coherent reading order intact.
+    current, reversals = _folio_order(_parse(lines))
+    if len(current) >= 3 and reversals * 2 < len(current):
+        return None
+    _cancelled(cancel)
+    from pymupdf import Pixmap
+
+    w, h = pix.width, pix.height
+    turned = Pixmap(pix.colorspace, w, h, _scan_pixels(pix)[::-1, ::-1].tobytes(), pix.alpha)
+    other = _ocr_lines(turned, cancel, column_mode=column_mode,
+                       split=w - split if split is not None else None, try_turn=False)
+    pages, reversals = _folio_order(_parse(other))
+    if len(pages) < max(3, len(current)) or pages[0] == pages[-1] or reversals:
+        return None
+    for line in other:
+        if line.rect:
+            x0, y0, x1, y1 = line.rect
+            line.rect = (w - x1, h - y1, w - x0, h - y0)
+    return other
+
+
+def _ocr_lines(pix, cancel=None, *, column_mode="auto", split=None, try_turn=True):
     """Compare TOC orientations; long leaders can fool the angle classifier."""
     engine = _engine()
     original_cls = engine.use_cls
     image = pix.tobytes("png")
+    identical = False
 
     def recognize(use_cls, crop=None, *, start=0, column=0, left=0, right=None):
+        nonlocal identical
         _cancelled(cancel)
         output = engine(image if crop is None else crop, use_cls=use_cls)
+        identical = getattr(engine, "same_orientation", False) is True
         _metric_count("ocr_calls")
-        if output.boxes is None or output.txts is None:
+        if output.boxes is None:
             return []
+        # A failed classifier or recognizer can return detection boxes alone.
+        if getattr(output, "txts", None) is None:
+            return None
         boxes = [
             (float(min(box[:, 0])) + start, float(min(box[:, 1])), float(max(box[:, 0])) + start,
              float(max(box[:, 1])), str(text), float(score))
@@ -1220,15 +1286,30 @@ def _ocr_lines(pix, cancel=None, *, column_mode="auto", split=None):
 
     def quality(lines):
         parsed = _parse(lines)
-        return len(parsed), sum(score for _, _, score, _ in parsed)
+        return len(parsed), sum(score for _, _, score, _ in parsed), -_folio_order(parsed)[1]
+
+    def best_orientation(classified, **region):
+        if classified and identical:
+            _cancelled(cancel)
+            return classified
+        upright = recognize(False, **region)
+        if classified is None or upright is None:
+            if classified or upright:
+                return classified or upright
+            raise BookmarkError("已检测到文字区域，但未能读出文字。请检查目录页或缩小识别范围。")
+        return max(classified, upright, key=quality)
 
     try:
         lines = recognize(True)
-        leaders = sum(bool(re.search(r"[.．·…⋯](?:\s*[.．·…⋯]){3}", line.text)) for line in lines)
-        if column_mode == "double" or split is not None or _looks_toc(lines, _parse(lines)) or leaders >= 2:
-            upright = recognize(False)
-            if quality(upright) > quality(lines):
-                lines = upright
+        if lines and try_turn and getattr(engine, "mostly_inverted", False) is True:
+            # Check before re-reading columns in the wrong orientation.
+            turned = _inverted_toc(pix, lines, cancel, column_mode, split)
+            if turned:
+                return turned
+        leaders = sum(bool(re.search(r"[.．·…⋯](?:\s*[.．·…⋯]){3}", line.text)) for line in lines or ())
+        if (lines is None or column_mode == "double" or split is not None
+                or _looks_toc(lines, _parse(lines)) or leaders >= 2):
+            lines = best_orientation(lines)
             bounds = sorted({(line.column, line.left, line.right) for line in lines if line.right is not None})
             probe = None
             if column_mode == "auto" and split is None and not bounds and leaders >= 2:
@@ -1239,18 +1320,16 @@ def _ocr_lines(pix, cancel=None, *, column_mode="auto", split=None):
                 boundary = split if split is not None else pix.width / 2
                 bounds = [(0, 0, boundary), (1, boundary, pix.width)]
             if len(bounds) == 2:
-                import numpy as np
-                pixels = np.frombuffer(pix.samples_mv if hasattr(pix, "samples_mv") else pix.samples,
-                                       dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+                pixels = _scan_pixels(pix)
                 columns = []
                 for column, left, right in bounds:
                     margin = 0 if split is not None else 5
                     start = max(0, int(left) - margin)
                     crop = pixels[:, start:min(pix.width, int(right) + margin)]
-                    variants = [recognize(use_cls, crop, start=start, column=column, left=left, right=right)
-                                for use_cls in (True, False)]
+                    region = dict(crop=crop, start=start, column=column, left=left, right=right)
+                    best = best_orientation(recognize(True, **region), **region)
                     columns.extend(_merge_ocr_lines([line for line in lines if not probe and line.column == column],
-                                                    max(variants, key=quality)))
+                                                    best))
                 _recover_ocr_rows(pixels, columns, engine, cancel)
                 if probe:
                     # Require independent readings of both printed pages on the
@@ -1539,7 +1618,7 @@ def generate_toc(pdf_path, *, toc_start=None, toc_end=None, offset=None, prefer_
         if not parts:
             raise BookmarkError("指定页未识别出标题和页码，请检查目录页范围或使用手工编辑。")
         entries = [DraftEntry(1, "目录", None, first, "高", "目录起始 PDF 页。")]
-        seen, notes = set(), ["可抽查标题和目标页，或用「筛查疑点」找出需要细看的条目。"]
+        seen, notes = set(), []
         named_labels = _unique_folios(doc, {raw for _, printed, _, raw in parts
                                              if not printed and raw and not raw.isdecimal()}, toc_pages, cancel)
         for (title, printed, score, page_text), (level, hierarchy_note), (number, source_rect) in zip(parts, _hierarchy(parts, layout), locations):
@@ -1716,6 +1795,38 @@ def _locate_chapter_openings(draft, doc, cancel):
             break
 
 
+def neighbouring_target(draft, index):
+    """A page to inspect, never a mapping or a reason to accept a bookmark."""
+    if index is None or not 0 < index < len(draft.entries) - 1:
+        return None
+    before, entry, after = draft.entries[index-1:index+2]
+    if (entry.confirmed or entry.target_point is not None
+            or any(type(row.printed_page) is not int or row.printed_page < 1 or _FRONT.match(row.title)
+                   for row in (before, entry, after))
+            or not before.printed_page < entry.printed_page < after.printed_page
+            or any(type(row.pdf_page) is not int or not 1 <= row.pdf_page <= draft.page_count
+                   or row.pdf_page in draft.toc_pages for row in (before, after))
+            or type(entry.pdf_page) is int and 1 <= entry.pdf_page <= draft.page_count):
+        return None
+    offset = before.pdf_page - before.printed_page
+    page = entry.printed_page + offset
+    if (after.pdf_page - after.printed_page != offset or page in draft.toc_pages
+            or page == entry.source_page):
+        return None
+    if draft.mapping is not None:
+        try:
+            mapping = normalized_mapping(draft.mapping, draft.page_count)
+        except BookmarkError:
+            return None
+        if "segments" in mapping and not any(
+                segment["printed_start"] <= before.printed_page and after.printed_page <= segment["printed_end"]
+                for segment in mapping["segments"]):
+            return None
+        if page_mapper(mapping)(entry.printed_page) != page:
+            return None
+    return page
+
+
 def resolve_missing_targets(draft, *, cancel=None, progress=None):
     """Return a draft with new independent evidence for unresolved, unconfirmed entries only."""
     import pymupdf
@@ -1831,30 +1942,62 @@ def _recover_folios(doc, entries, directory, offsets, cancel, *, check_label=Fal
     return resolved
 
 
+def _heading_offsets(entries, mixed):
+    """Use a standalone folio only when the corresponding full heading is inside the page."""
+    if len(mixed) < 2:
+        return []
+    wanted = {name for _, _, headings in mixed for name in headings if sum(c.isalpha() for c in name) >= 3}
+    titles, previous = {}, 0
+    for entry in entries:
+        if not entry.printed_page or _FRONT.match(entry.title):
+            continue
+        if entry.printed_page < previous:
+            return []
+        previous = entry.printed_page
+        key = "".join(entry.title.split())
+        if key in wanted:
+            titles[key] = None if key in titles else entry.printed_page
+    return [number - page for number, page, headings in mixed
+            if any(titles.get(name) == page for name in headings)]
+
+
 def infer_body_mapping(draft, read, *, require_sample=False, doc=None, cancel=None):
     """Compare independent body-page evidence from a local reader before suggesting targets."""
     count, toc_pages, entries, notes = draft.page_count, draft.toc_pages, draft.entries, draft.notes
 
-    def footer(number):
+    # At most seven initial pages and six independent checks. The AI and
+    # repair callers need not OCR the same sample again to verify a title.
+    @lru_cache(maxsize=13)
+    def evidence(number):
         lines, width, height = read(number)
-        numbers = []
+        numbers, standalone = [], set()
         for line in lines:
             if line.y < height * .12 or line.y > height * .88:
                 if match := _NUM.match(line.text):
-                    numbers.append(int(match.group(1)))
+                    value = int(match.group(1))
+                    numbers.append(value)
+                    standalone.add(value)
                 else:
                     numbers.extend(value for value, x in line.numbers if x < width * .2 or x > width * .7)
-        return list(dict.fromkeys(numbers))
+        return list(dict.fromkeys(numbers)), standalone, [(line.text, line.y / height) for line in lines[:12]]
 
-    votes = []
+    votes, mixed = [], []
     for number in range(toc_pages[-1] + 1, min(count, toc_pages[-1] + 7) + 1):
-        values = footer(number)
+        _cancelled(cancel)
+        values, alone, lines = evidence(number)
         if len(values) == 1:
             votes.append(number - values[0])
+        elif len(alone) == 1:
+            headings = {"".join(text.split()) for text, y in lines if .12 <= y <= .55}
+            mixed.append((number, next(iter(alone)), headings))
+    matches = _heading_offsets(entries, mixed) if len(votes) < 2 else []
+    from_headings = len(matches) >= 2 and len(set(votes + matches)) == 1
+    if from_headings:
+        votes.extend(matches)
     counts = Counter(votes)
     candidates = counts.most_common()
     if not candidates or candidates[0][1] < 2 or (len(candidates) > 1 and candidates[1][1] == candidates[0][1]):
-        notes.append("未找到至少两页一致的正文页码证据，请输入固定偏移或分段映射。")
+        notes.append("页码依据不足。请补全定位，或设置固定偏移、分段映射。")
         return
     suggested = candidates[0][0]
     printed_entries = [entry for entry in entries if entry.printed_page is not None]
@@ -1863,19 +2006,29 @@ def infer_body_mapping(draft, read, *, require_sample=False, doc=None, cancel=No
         return
     sample_indices = sorted({round(index * (len(printed_entries) - 1) / 5) for index in range(6)})
     verified, conflicts = [], []
+    directory = set(toc_pages)
+    # Even a non-sampled entry must not send the reader back to the contents.
+    targets = (entry.printed_page + suggested for entry in printed_entries)
+    invalid = {page for page in targets if page in directory or not 1 <= page <= count}
+    if invalid:
+        conflicts.append("部分推算目标落在目录页或超出 PDF 范围")
     for index in sample_indices:
+        _cancelled(cancel)
         entry = printed_entries[index]
         target = entry.printed_page + suggested
-        if not 1 <= target <= count:
-            conflicts.append(f"{entry.title} 推算目标超出范围")
+        if target in invalid:
             continue
-        lines = read(target)[0]
-        numbers = footer(target)
+        numbers, alone, lines = evidence(target)
+        if from_headings and numbers and (entry.printed_page not in numbers
+                                         or len(numbers) > 1 and alone != {entry.printed_page}):
+            conflicts.append(f"印刷 {entry.printed_page} 页与预计 PDF {target} 页的独立页码不符")
+            continue
         title_key = _normal(entry.title)
-        heading = any(title_key and (title_key in _normal(line.text) or _normal(line.text) in title_key and len(_normal(line.text)) >= 5) for line in lines[:12])
+        heading = any(title_key and (title_key in key or key in title_key and len(key) >= 5)
+                      for key in (_normal(text) for text, _ in lines))
         if entry.printed_page in numbers or heading:
             verified.append((entry, target))
-        elif numbers and entry.printed_page not in numbers:
+        elif numbers or from_headings:
             conflicts.append(f"印刷 {entry.printed_page} 页的预计 PDF {target} 页，页眉/脚为 {numbers}")
     if conflicts:
         notes.append("发现页码不一致，可能有缺页、插页或页码重启；请使用分段映射。" + "；".join(conflicts))
@@ -1897,5 +2050,8 @@ def infer_body_mapping(draft, read, *, require_sample=False, doc=None, cancel=No
         if entry.confidence != "低":
             entry.confidence = "高"
         entry.note += " 目标页有独立页码或标题证据；标题仍需校对。"
-    notes.append(f"建议固定偏移 {suggested:+d}：正文开头 {counts[suggested]} 页一致，跨目录抽样 {len(verified)} 项有支持证据。未检查每一页。")
+    origin = "（已对照标题）" if from_headings else ""
+    offset = f"{suggested:+d}" if suggested else "0"
+    notes.append(f"建议偏移 {offset}，正文开头 {counts[suggested]} 页一致{origin}。"
+                 f"抽查 {len(sample_indices)} 项，{len(verified)} 项有定位依据。请核对落点。")
     return True

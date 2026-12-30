@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import pymupdf
-from toc_generation import Draft, DraftEntry, _Line, generate_toc, resolve_missing_targets
+from toc_generation import Draft, DraftEntry, _Line, generate_toc, infer_body_mapping, resolve_missing_targets
 
 
 class MissingTargetTests(unittest.TestCase):
@@ -62,6 +62,96 @@ class MissingTargetTests(unittest.TestCase):
             lines = [_Line("Chapter 1", 5, 4, 8, 1), _Line("Other Name ......", 5, y, 8, 1, column=column),
                      _Line("1.1. Item ..... 3", 5, y + 10, 8, 1, column=column)]
             self.assertEqual([row[0] for row in _parse(lines)], ["1.1. Item"])
+
+    def test_independent_page_numbers_and_full_headings_disambiguate_a_running_header(self):
+        names = ["1 Linear Systems", "2 Solutions", "3 Curves", "4 Equations"]
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            page.insert_text((45, 45), "Contents")
+            for i, title in enumerate(names, 1):
+                page.insert_text((45, 90+i*35), f"{title} ..... {i+1}")
+            for i, title in enumerate(names, 1):
+                page = doc.new_page()
+                page.insert_text((25, 45), f"03   /   Volume {i:02}")
+                page.insert_text((495, 45), str(i))
+                page.insert_text((45, 165), title)
+                page.insert_text((282, 795), str(i+1))
+            doc.save(self.pdf)
+        original = self.pdf.read_bytes()
+        with patch("toc_generation._engine", side_effect=AssertionError("unexpected OCR")):
+            draft = generate_toc(self.pdf, toc_start=1, toc_end=1)
+        self.assertEqual(draft.mapping, {"offset": 0})
+        self.assertEqual([e.pdf_page for e in draft.entries], [1, 2, 3, 4, 5])
+        self.assertFalse(any(e.confirmed for e in draft.entries))
+        self.assertEqual(self.pdf.read_bytes(), original)
+
+    def test_ambiguous_headers_require_distinct_complete_titles_and_consistent_offsets(self):
+        def sample(variant):
+            names = ["1 Linear Systems", "2 Solutions", "3 Curves"]
+            if variant == "repeated":
+                names = ["Introduction"] * 3
+            numbers = [2, 3, 4] if variant != "restart" else [2, 3, 2]
+            entries = [DraftEntry(1, title, p) for title, p in zip(names, numbers)]
+            draft = Draft(self.pdf, 4, entries, [1], None, "文字提取", [])
+            calls = []
+
+            def body(page):
+                calls.append(page)
+                if variant == "single":
+                    return [_Line(str(page), 120, 380, 15, 1)], 300, 400
+                title = names[page - 2]
+                if variant == "partial" or variant == "one" and page != 2:
+                    title += " continued"
+                header = _Line("03 / Book", 10, 20, 12, 1, [(3, 10), (page + 10, 255)])
+                other = _Line(title, 10, 24 if variant == "in_margin" else 80, 14, 1)
+                footer = _Line(str(numbers[page - 2]), 148, 380, 14, 1)
+                return [header, other, footer], 300, 400
+
+            infer_body_mapping(draft, body, require_sample=True)
+            return draft, calls
+
+        for variant in ("partial", "one", "in_margin", "repeated", "restart"):
+            with self.subTest(variant):
+                draft, _ = sample(variant)
+                self.assertIsNone(draft.mapping)
+                self.assertTrue(all(entry.pdf_page is None for entry in draft.entries))
+        for variant in ("single", "multiple"):
+            draft, calls = sample(variant)
+            self.assertEqual(draft.mapping, {"offset": 0})
+            self.assertEqual(calls, [2, 3, 4])
+
+    def test_mixed_margin_cannot_map_body_back_into_the_toc_or_override_inserted_pages(self):
+        for case in ("directory", "insert", "duplicate_footer", "one_page", "different_offsets"):
+            titles = ("1 Alpha Topic", "2 Beta Topic", "3 Gamma Topic")
+            first = 1 if case == "directory" else 2
+            values = [first+i for i in range(3)] if case != "one_page" else [2, 2, 2]
+            entries = [DraftEntry(1, title, p) for title, p in zip(titles, values)]
+            draft = Draft(self.pdf, 5, entries, [1], None, "测试", [])
+            accessed = []
+
+            def read(page):
+                accessed.append(page)
+                header = _Line("03 Book", 10, 15, 12, 1, [(3, 10), (page + 15, 280)])
+                n = page - 1 if case == "different_offsets" and page > 3 else page
+                names = [_Line(e.title, 20, 70+i*25, 14, 1) for i, e in enumerate(entries) if e.printed_page == n]
+                if case == "insert" and page == 4:
+                    n, names = 77, []
+                footers = [_Line(str(n), 135, 380, 12, 1)]
+                if case == "duplicate_footer":
+                    footers.append(_Line(str(n+5), 60, 368, 12, 1))
+                return [header, *names, *footers], 300, 400
+
+            with self.subTest(case):
+                infer_body_mapping(draft, read)
+                self.assertIsNone(draft.mapping)
+                self.assertFalse(any(e.confirmed for e in entries))
+                if case == "directory":
+                    self.assertEqual([e.pdf_page for e in entries], [None, 2, 3])
+                    self.assertNotIn(1, accessed)
+                elif case == "insert":
+                    self.assertEqual([e.pdf_page for e in entries], [2, 3, None])
+                else:
+                    self.assertFalse(any(e.pdf_page for e in entries))
 
     def test_jumps_duplicates_and_explicit_anchor_survive_repair(self):
         self.book([1, 2, 4, 5, 5, 6], [

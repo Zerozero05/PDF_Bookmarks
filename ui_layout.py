@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from itertools import pairwise, zip_longest
+from os.path import commonprefix
 import re
 import tkinter as tk
 from tkinter import ttk
@@ -12,12 +15,101 @@ def citation_parts(stem):
     return match.groups() if match else ("", "", stem)
 
 
+def book_suffixes(paths):
+    """Prefer a short citation or the nearest directory that identifies each copy."""
+    parts = []
+    for path in paths:
+        author, year, _ = citation_parts(path.stem)
+        parts.append((year, author, *reversed(path.parent.parts)))
+    distinct = []
+    for labels in zip_longest(*parts, fillvalue=""):
+        count = len({label.casefold() for label in labels})
+        if count == len(paths) and all(labels):
+            return labels
+        if count > 1:
+            distinct.append(labels)
+    labels = [" ".join(column[i] for column in distinct if column[i]) or path.parent.name or path.drive
+              for i, path in enumerate(paths)]
+    # Spaces inside folder names can make two joined sequences identical.
+    if len({s.casefold() for s in labels}) != len(paths):
+        return [str(path.parent) for path in paths]
+    return labels
+
+
 def reading_title(stem):
     """Put a Zotero-style title before its citation, without renaming the file."""
     author, year, title = citation_parts(stem)
     if not author:
         return stem
     return f"{title} · {author} {year}"
+
+
+def shared_prefixes(names):
+    """Only sorted neighbours can share the longest prefix of a given name."""
+    lengths = {}
+    for first, second in pairwise(sorted(names)):
+        if first[:1] == second[:1]:
+            size = len(commonprefix((first, second)))
+            lengths[first] = max(size, lengths.get(first, 0))
+            lengths[second] = size
+    return lengths
+
+
+_VOLUME = re.compile(r"第?[〇零一二三四五六七八九十百千壹贰叁肆伍陆柒捌玖拾上下中\d]+[卷册部版篇]|"
+                     r"(?<![a-z])(?:vol(?:ume)?|book|part|ed(?:ition)?)\.?[\s_-]*[IVXLCDM\d]+(?![a-z\d])", re.I)
+
+
+_VOLUME_PREFIX = re.compile(r"^(?:vol(?:ume)?|book|part|ed(?:ition)?)\.?[\s_-]*|^第", re.I)
+
+
+def write_hint(name, common=0):
+    """Find a short discriminator, even if a shared prefix ends *after* a Roman digit."""
+    if common > 6:
+        pivot = min(common, len(name) - 1)
+        # The shorter of I and II differs at the separator following I.
+        if name[pivot] in " _-.,)）】" and name[pivot - 1].isalnum():
+            pivot -= 1
+        for match in _VOLUME.finditer(name):
+            if match.start() <= pivot < match.end():
+                return match[0]
+        for match in re.finditer(r"[a-zA-Z0-9]+", name):
+            if match.start() <= pivot < match.end() and len(match[0]) <= 12:
+                return match[0]
+        return name[pivot - 3:pivot + 4].strip(" _-")
+    match = _VOLUME.search(name)
+    return match[0] if match else ""
+
+
+def write_captions(names):
+    """Return (dialog label, narrow-cell hint) per file. Never use these as write keys."""
+    prefixes = shared_prefixes(names.values())
+    labels = {}
+    for iid, name in names.items():
+        hint = write_hint(name, prefixes.get(name, 0))
+        if len(name) <= 28:
+            caption = name
+        elif hint and not name.startswith(hint):
+            caption = f"{hint} · {name[:max(6, 20 - len(hint))]}…{name[-4:]}"
+        else:
+            caption = name[:16] + "…" + name[-10:]
+        labels[iid] = (caption, hint)
+    counts = Counter(label.casefold() for label, _ in labels.values())
+    for index, (iid, (caption, hint)) in enumerate(labels.items(), 1):
+        if counts[caption.casefold()] > 1:
+            labels[iid] = (f"#{index} · {names[iid]}", f"#{index} {hint}".rstrip())
+    return labels
+
+
+def fit_write_name(name, font, width, hint):
+    if hint and font.measure(name) > width:
+        if font.measure(hint + "…") > width and _VOLUME.fullmatch(hint):
+            # In a very narrow column keep I / II, not two identical “Volum…” prefixes.
+            hint = _VOLUME_PREFIX.sub("", hint)
+        if not name.startswith(hint):
+            if font.measure(f"{hint} · {name[0]}…") > width >= font.measure(hint + "…"):
+                return hint + "…"
+            name = f"{hint} · {name}"
+    return fit_text(name, font, width)
 
 
 def fit_text(text, font, width):
@@ -40,7 +132,11 @@ _BOOK_CLOSERS = "".join(_OPEN_FOR_CLOSE)
 def fit_book_title(title, font, width, prefix_length=0):
     """Keep the distinguishing part of similar titles visible, e.g. the volume number."""
     clipped = fit_text(title, font, width)
-    if not prefix_length or clipped == title:
+    if clipped == title:
+        return clipped
+    if not prefix_length:
+        if clipped == "…" and font.measure(title[0]) <= width:
+            return title[0]
         return clipped
     pivot = min(prefix_length, len(title) - 1)
     # Keep a short parenthesised volume intact if there is room for the title too.
@@ -54,8 +150,33 @@ def fit_book_title(title, font, width, prefix_length=0):
     visible = len(clipped) - 1
     if visible > prefix_length and not (title[visible - 1].isdigit() and title[visible].isdigit()):
         return clipped
+    # A series can differ at the *space* after a Roman number, or in
+    # the middle of a Chinese ordinal. Keep the number as a unit.
+    hint = write_hint(title, prefix_length)
+    if hint and _VOLUME.fullmatch(hint) and (prefix_length > 6 or title.find(hint) <= pivot):
+        marker = re.sub(r"^0+(?=\d)", "", _VOLUME_PREFIX.sub("", hint))
+        number = marker.rstrip("卷册部版篇")
+        # When only a single Han character fits, “十一” and “十二” would
+        # both lose the tens digit. Two Arabic digits take less space.
+        short = ""
+        tens, sep, units = number.partition("十")
+        digits = "一二三四五六七八九"
+        if sep and all(not d or (len(d) == 1 and d in digits) for d in (tens, units)):
+            short = str(digits.index(tens) + 1 if tens else 1) + str(digits.index(units) + 1 if units else 0)
+        for part in (marker, number, short):
+            if not part:
+                continue
+            room = width - font.measure(part)
+            if room >= 0:
+                if font.measure("…") <= room and (part != number or font.measure(title[0] + "…") <= room):
+                    return fit_text(title, font, room) + part
+                return part
     if pivot and title[pivot] in _BOOK_CLOSERS:
         pivot -= 1
+    if pivot < 4 and title[:pivot + 1].isdigit():
+        number = re.match(r"\d+", title)[0]
+        if font.measure(number) <= width:
+            return number
     # In very little space, prefer “31卷” or “II” to punctuation or zero padding.
     start = pivot
     roman = "IVXLCDM"
@@ -81,6 +202,8 @@ def fit_book_title(title, font, width, prefix_length=0):
             end -= 1
         else:
             start += 1
+    if title[pivot].isalnum() and font.measure(title[pivot]) <= width:
+        return title[pivot]
     return clipped
 
 
@@ -97,15 +220,34 @@ def visible_cells(tree, column):
         iid = tree.next(iid)
 
 
+def sync_rows(tree, old, rows):
+    """Update changed cells of a flat list without rebuilding the whole viewport."""
+    columns = tree["columns"]
+    removed = old.keys() - rows.keys()
+    if removed:
+        tree.delete(*removed)
+    for iid, values in rows.items():
+        if iid not in old:
+            tree.insert("", "end", iid=iid, values=values)
+        elif old[iid] != values:
+            # Other cells may already be fitted to their column, unlike the raw row.
+            for col, previous, value in zip(columns, old[iid], values):
+                if previous != value:
+                    tree.set(iid, col, value)
+    if tuple(old) != tuple(rows) and tree.get_children() != tuple(rows):
+        tree.set_children("", *rows)
+
+
 def menu_group(parent, label):
     menu = tk.Menu(parent, tearoff=False)
     parent.add_cascade(label=label, menu=menu)
     return menu
 
 
-def overflow_scrollbar(parent, command, *, horizontal=False):
+def overflow_scrollbar(parent, command, *, horizontal=False, bar=None):
     """Grid a viewport scrollbar only while the reported extent is clipped."""
-    bar = ttk.Scrollbar(parent, command=command, orient="horizontal" if horizontal else "vertical")
+    if bar is None:
+        bar = ttk.Scrollbar(parent, command=command, orient="horizontal" if horizontal else "vertical")
     shown = False
 
     def set_range(first, last):

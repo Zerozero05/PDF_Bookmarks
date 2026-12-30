@@ -307,6 +307,242 @@ class EditorDocumentAiTests(unittest.TestCase):
             self.assertEqual((editor.draft.entries[1].title, editor.draft.entries[1].pdf_page), (title, 4))
             send.assert_not_called()
 
+    def test_line_crop_and_long_title_change_are_independent_of_the_target_evidence(self):
+        ed = self.editor
+        title = "Chapter 5  Normal forms and invariant subspaces for ε² at O(1)"
+        box = (.04, .25, .95, .265)
+        original = Draft(self.pdf, 6, [DraftEntry(1, title, 2, 3, source_page=1, source_rect=box)],
+                         [1], {"offset": 1}, "OCR", [])
+        part = deepcopy(original)
+        part.entries[0].title = title.replace("O(1)", "0(1)")
+        ed._install_document_draft(original)
+        with patch("vision_review.read_region") as send:
+            panel = ed._show_document_candidates([part], document=pdf_identity(self.pdf))
+            self.wait_for(lambda: ed._source_photo is not None)
+            self.assertIn("O(1)", panel.detail.get("1.0", "1.end"))
+            self.assertIn("0(1)", panel.detail.get("1.0", "1.end"))
+            self.assertIn("ε²", panel.detail.get("2.0", "end"))
+            self.assertTrue(panel.detail.tag_ranges("original"))
+            self.assertTrue(panel.detail.tag_ranges("changed"))
+            self.assertIn("第 1 页行框", panel.status.get())
+            self.assertIn("符合映射 2 → 3", panel.status.get())
+            message = panel.status.get()
+            label = panel.status_label
+            label.event_generate("<Configure>", width=170)
+            self.assertIn("\n符合映射 2 → 3", label.cget("text"))
+            label.event_generate("<Configure>", width=900)
+            self.assertEqual(label.cget("text"), message)
+            self.assertEqual(panel.status.get(), message)
+            self.assertEqual(ed._candidate_anchor, (1, box))
+            self.assertLessEqual(ed._source_photo.height(), 36)
+            self.assertTrue(panel.line.winfo_manager())
+            self.assertEqual(int(panel.tree.cget("height")), 1)
+            self.assertFalse(panel.list_scroll.winfo_manager())
+            self.assertIsNotNone(panel._large_line)
+            self.assertLessEqual(panel._large_line.height(), 36)
+            width = panel.line.winfo_width()
+            panel.line.event_generate("<Motion>", x=width - 1, y=8)
+            self.assertEqual(panel.line.coords(panel._line_image)[0], width - panel._large_line.width())
+            panel.line.event_generate("<Leave>")
+            self.assertEqual(panel.line.coords(panel._line_image)[0], 0)
+            self.assertEqual(panel.line.itemcget(panel._line_image, "image"), str(ed._source_photo))
+            panel.tree.selection_remove(*panel.tree.selection())
+            panel.selected()
+            self.assertIsNone(ed._candidate_anchor)
+            self.assertFalse(panel.line.winfo_manager())
+            self.assertIsNone(panel._large_line)
+            self.assertEqual(panel.detail.get("1.0", "end-1c"), "")
+            panel._choose("0")
+            self.wait_for(lambda: ed._source_photo is not None)
+            panel.fold_button.invoke()
+            self.assertIsNone(ed._source_photo)
+            panel.fold_button.invoke()
+            self.wait_for(lambda: ed._source_photo is not None)
+            panel.close()
+            self.assertIsNone(ed._source_photo)
+            self.assertIsNone(panel._large_line)
+            self.assertEqual(ed.draft.entries[0].title, title)
+            send.assert_not_called()
+
+    def test_missing_source_cannot_leave_an_unrelated_suggestion_on_screen(self):
+        editor = self.editor
+        original = Draft(self.pdf, 6, [DraftEntry(1, "Start", 1, 3),
+                                       DraftEntry(1, "Appendix", None, 5),
+                                       DraftEntry(1, "Index", None, None)], [1], None, "OCR", [])
+        part = deepcopy(original)
+        part.entries = [DraftEntry(1, "Start", 1, 4, source_page=1, source_rect=(.1, .1, .9, .17))]
+        editor._install_document_draft(original)
+        panel = editor._show_document_candidates([part], document=pdf_identity(self.pdf))
+        self.wait_for(lambda: editor._displayed_page == 1)
+        panel._choose("1")
+        self.wait_for(lambda: editor._displayed_page == 5)
+        self.assertIn("无原页", editor.preview_status.get())
+        self.assertIn("未定位原行", panel.status.get())
+        self.assertFalse(panel.line.winfo_manager())
+        self.assertIsNone(editor._source_photo)
+        editor._source_button.invoke()
+        self.assertIn("缺少目录原页", panel.status.get())
+        panel._choose("2")
+        self.assertIsNone(editor._displayed_page)
+        self.assertIsNone(editor._photo)
+        self.assertFalse(panel.apply_button.winfo_manager())
+        self.assertIn("定位手改", editor.preview_status.get())
+        panel._choose("0")
+        self.wait_for(lambda: editor._displayed_page == 1)
+        self.assertEqual(editor.draft, original)
+
+    def test_dependent_chapter_requires_group_then_protected_permission_and_one_undo(self):
+        editor = self.editor
+        original = Draft(self.pdf, 6, [DraftEntry(1, "1.1 First", 2, 4, confirmed=True),
+                                       DraftEntry(1, "1.2 Second", 3, 5)], [1], {"offset": 2}, "OCR", [])
+        part = deepcopy(original)
+        part.entries.insert(0, DraftEntry(1, "Chapter 1 Basics", 1, 3))
+        for i, row in enumerate(part.entries):
+            row.level = 1 if i == 0 else 2
+            row.source_page, row.source_rect = 1, (.1, .1 + i * .2, .9, .17 + i * .2)
+        editor._install_document_draft(original)
+        panel = editor._show_document_candidates([part], document=pdf_identity(self.pdf))
+        self.assertEqual(panel.apply_button.cget("text"), "查看关联 3 项")
+        self.assertFalse(panel._batch_ids)
+        panel.apply_button.invoke()
+        self.assertEqual(len(panel.tree.selection()), 3)
+        self.assertEqual(len(editor.draft.entries), 2)
+        panel.apply_button.invoke()
+        self.assertIn("受保护", panel.status.get())
+        self.assertTrue(editor.draft.entries[0].confirmed)
+        panel.override_protected.set(True)
+        panel.apply_button.invoke()
+        self.assertEqual([e.level for e in editor.draft.entries], [1, 2, 2])
+        self.assertFalse(editor.draft.entries[1].confirmed)
+        editor.undo()
+        self.assertEqual([e.level for e in editor.draft.entries], [1, 1])
+        self.assertTrue(editor.draft.entries[0].confirmed)
+
+    def test_page_following_partial_adoption_and_no_resend_after_keep(self):
+        editor = self.editor
+        original = Draft(self.pdf, 6, [
+            DraftEntry(1, "Center Manifolds", 1, 3, source_page=1, source_rect=(.1, .1, .9, .17)),
+            DraftEntry(1, "Normal Froms", 2, 4, source_page=1, source_rect=(.1, .3, .9, .37)),
+        ], [1], None, "OCR", [])
+        part = deepcopy(original)
+        part.entries[1].title = "Normal Forms"
+        part.entries[1].pdf_page = 5
+        original.entries[1].target_point = (.25, .3)
+        editor._install_document_draft(original)
+        self.choose(0)
+        self.root.update()
+        initial = editor.tree.winfo_height()
+        with patch("vision_review.read_region", side_effect=AssertionError("unexpected network call")):
+            panel = editor._show_document_candidates([part], document=pdf_identity(self.pdf))
+            self.wait_for(lambda: editor._displayed_page == 1)
+            self.root.update()
+            self.assertIs(panel.master, editor._canvas_frame.master)
+            self.assertGreaterEqual(editor.tree.winfo_height(), initial - 32)
+            self.assertEqual(panel.tree.get_children(), ("1",))
+            self.assertIn("comparison_row", editor.tree.item("1", "tags"))
+            editor._target_button.invoke()
+            self.wait_for(lambda: editor._displayed_page == 5)
+            self.assertIn("候选目标", editor.preview_status.get())
+            self.assertEqual(editor._index(), 0)
+            editor._source_button.invoke()
+            self.wait_for(lambda: editor._displayed_page == 1)
+            panel.more_menu.invoke("仅采纳标题")
+            entry = editor.draft.entries[1]
+            self.assertEqual((entry.title, entry.pdf_page, entry.target_point), ("Normal Forms", 4, (.25, .3)))
+            self.assertEqual(panel.tree.get_children(), ("1",))
+            self.assertEqual(panel.apply_button.cget("text"), "仅采纳页码")
+            panel.keep_button.invoke()
+            self.assertEqual(panel.tree.get_children(), ())
+            self.assertIsNone(editor._candidate_anchor)
+            self.assertIn("已保留 1", panel.deferred_button.cget("text"))
+            panel.close()
+            editor.ai_review_button.invoke()
+            panel = editor._review_windows["recognition"]
+            self.assertFalse(panel.tree.get_children())
+            panel.deferred_button.invoke()
+            self.assertEqual(panel.tree.get_children(), ("1",))
+            self.assertFalse(panel._batch_ids)
+            panel.keep_button.invoke()
+            self.assertFalse(panel._review_deferred)
+            panel.apply_button.invoke()
+            self.assertEqual(editor.draft.entries[1].pdf_page, 5)
+            self.assertIsNone(editor.draft.entries[1].target_point)
+            self.assertEqual(editor.draft.entries[1].title, "Normal Forms")
+            editor.undo()
+            self.assertEqual(editor.draft.entries[1].title, "Normal Forms")
+            self.assertEqual(editor.draft.entries[1].pdf_page, 4)
+            self.assertEqual(editor.draft.entries[1].target_point, (.25, .3))
+            editor._resume_comparison()
+            self.assertEqual(editor._review_windows["recognition"].tree.item("1", "values")[0], "页码")
+
+    def test_protected_diff_keeps_pages_and_evidence_visible_when_the_list_shrinks(self):
+        ed = self.editor
+        original = Draft(self.pdf, 6, [
+            DraftEntry(1, "近似式 0(1)", 2, 3, confirmed=True, source_page=1, source_rect=(.1, .1, .9, .2)),
+            DraftEntry(1, "Takens's Theorem", 3, 4, source_page=1, source_rect=(.1, .3, .9, .4)),
+            DraftEntry(1, "第三章", 4, 5, source_page=1, source_rect=(.1, .5, .9, .6)),
+            DraftEntry(1, "第四章", 5, 6, source_page=1, source_rect=(.1, .7, .9, .8)),
+        ], [1], {"offset": 1}, "OCR", [])
+        part = deepcopy(original)
+        part.entries[0].title = "近似式 O(1)"
+        part.entries[0].printed_page, part.entries[0].pdf_page = 1, 2
+        part.entries[1].title = "Takens’s Theorem"
+        part.entries[2].title += " 方程"
+        part.entries[3].title += " 轨道"
+        ed._install_document_draft(original)
+        panel = ed._show_document_candidates([part], document=pdf_identity(self.pdf))
+        self.wait_for(lambda: ed._source_photo is not None)
+        panel.list_button.invoke()
+        panel._review_space = lambda: 340
+        panel._fit_review()
+        self.assertEqual(int(panel.tree.cget("height")), 1)
+        self.assertTrue(panel.list_scroll.winfo_manager())
+        self.assertTrue(panel.deferred_button.winfo_manager())
+        self.assertTrue(panel.override.winfo_manager())
+        self.assertIn("O(1)", panel.detail.get("1.0", "1.end"))
+        self.assertIn("印刷页 2 → 1", panel.detail.get("2.0", "2.end"))
+        self.assertIn("PDF 页 3 → 2", panel.detail.get("2.0", "2.end"))
+        panel.apply_button.invoke()
+        self.assertFalse(panel.override_protected.get())
+        self.assertEqual(ed.draft.entries[0].pdf_page, 3)
+        long_note = "核对说明" * 60 + "　符合映射 1 → 2"
+        panel.status.set(long_note)
+        panel.status_label.event_generate("<Configure>", width=235)
+        visible = panel.status_label.cget("text")
+        self.assertTrue(visible.endswith("…\n符合映射 1 → 2"))
+        self.assertEqual(panel._status_tip.text, long_note)
+        self.assertEqual(panel.status.get(), long_note)
+        panel._review_space = lambda: 930
+        panel._fit_review()
+        self.assertEqual(int(panel.tree.cget("height")), 3)
+        self.assertFalse(panel.list_scroll.winfo_manager())
+
+    def test_format_suggestions_are_optional_and_not_selected_by_batch(self):
+        editor = self.editor
+        original = Draft(self.pdf, 6, [
+            DraftEntry(1, "Takens's Theorem", 1, 3, source_page=1, source_rect=(.1, .1, .9, .17)),
+            DraftEntry(1, "Appendix A", 2, 4, source_page=1, source_rect=(.1, .3, .9, .37)),
+        ], [1], None, "OCR", [])
+        part = deepcopy(original)
+        part.entries[0].title = "Takens’s Theorem"
+        part.entries[1].title = "Appendix B"
+        editor._install_document_draft(original)
+        panel = editor._show_document_candidates([part], document=pdf_identity(self.pdf))
+        self.assertEqual(panel.tree.get_children(), ("1",))
+        self.assertIn("格式差异 1", panel.deferred_button.cget("text"))
+        panel._select_changes()
+        self.assertEqual(panel.tree.selection(), ("1",))
+        panel.deferred_button.invoke()
+        self.assertEqual(panel.tree.get_children(), ("0",))
+        self.assertEqual(panel.tree.item("0", "values")[0], "仅格式")
+        self.assertEqual(editor.draft.entries[0].title, "Takens's Theorem")
+        panel.deferred_button.invoke()
+        panel.apply_button.invoke()
+        self.assertEqual([e.title for e in editor.draft.entries], ["Takens's Theorem", "Appendix B"])
+        panel.deferred_button.invoke()
+        panel.apply_button.invoke()
+        self.assertEqual(editor.draft.entries[0].title, "Takens’s Theorem")
+
     def test_two_adoptions_resume_after_close_and_never_send_same_pages_again(self):
         original = Draft(self.pdf, 6, [DraftEntry(1, "Apples", 1, 3),
                                        DraftEntry(1, "Pears", 2, 4)], [1], None, "已有 PDF 书签", [])

@@ -103,6 +103,24 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(data["bookmarks"][0]["children"][0]["pdf_page"], 5)
         self.assertNotIn("confirmed", str(data))
 
+    def test_old_hand_edited_pair_survives_export_and_unusable_override(self):
+        from review_tools import preview_mapping
+
+        draft = self.confirm(self.draft())
+        row = draft.entries[1]
+        row.pdf_page, row.confidence = 5, "手工校正"
+        self.assertFalse(draft.preserve_printed_pages)
+        restored = load_draft(self.pdf, save_toc(draft, self.folder / "校正.json"))
+        self.assertEqual((restored.entries[1].printed_page, restored.entries[1].pdf_page), (2, 5))
+        for new_rule in ({"segments": [{"printed_start": 1, "printed_end": 1, "pdf_start": 2}]},
+                         {"offset": 7}):
+            with self.subTest(rule=new_rule):
+                preview = preview_mapping(restored, new_rule, include_manual=True)
+                self.assertEqual([(r.index, r.before, r.after) for r in preview.protected], [(1, 5, None)])
+                self.assertEqual(apply_mapping(restored, new_rule, include_manual=True), 1)
+                self.assertEqual(restored.entries[1].pdf_page, 5)
+                self.assertTrue(restored.entries[1].confirmed)
+
     def test_mapping_does_not_guess_uncovered_pages_or_change_front_matter(self):
         draft = self.confirm(self.draft())
         draft.entries.insert(0, DraftEntry(1, "前言", None, 1, confirmed=True))
@@ -112,6 +130,31 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(draft.entries[1].pdf_page, 3)
         self.assertFalse(draft.entries[1].confirmed)
         self.assertIsNone(draft.entries[2].pdf_page)
+
+    def test_segment_index_handles_unordered_rules_gaps_and_explicit_targets_on_round_trip(self):
+        draft = self.draft()
+        later = {"printed_start": 6, "printed_end": 7, "pdf_start": 7}
+        earlier = {"printed_start": 2, "printed_end": 3, "pdf_start": 3}
+        draft.mapping = {"segments": [later, earlier]}
+        draft.preserve_printed_pages = True
+        # Before, at and between segments, plus an explicit override inside one.
+        pairs = [(1, 1), (2, 3), (3, 4), (4, 5), (6, 7), (7, 8), (3, 6), (8, 8)]
+        draft.entries = [DraftEntry(1, str(i), p, page, confirmed=True)
+                         for i, (p, page) in enumerate(pairs)]
+        path = save_toc(draft, self.folder / "乱序分段.json")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(data["mapping"]["segments"], [earlier, later])
+        self.assertEqual(draft.mapping["segments"], [later, earlier])
+        self.assertEqual([i for i, row in enumerate(data["bookmarks"]) if "page" in row], [1, 2, 4, 5])
+        restored = load_draft(self.pdf, path)
+        self.assertEqual([(e.printed_page, e.pdf_page) for e in restored.entries], pairs)
+        data["mapping"]["segments"].reverse()
+        for printed in (1, 4, 5, 8):
+            data["bookmarks"] = [{"title": "不连续", "page": printed}]
+            path.write_text(json.dumps(data), encoding="utf-8")
+            with self.subTest(printed=printed), self.assertRaisesRegex(BookmarkError, "不在任何分段"):
+                inspect_pdf(self.pdf, path)
+        self.assertEqual(hashlib.sha256(self.pdf.read_bytes()).hexdigest(), self.digest)
 
     def test_invalid_segment_mapping_is_rejected_without_partial_mutation(self):
         draft = self.confirm(self.draft())
@@ -124,7 +167,7 @@ class GenerationTests(unittest.TestCase):
         self.assertTrue(all(entry.confirmed for entry in draft.entries))
 
     def test_bad_mapping_types_unknown_keys_and_bounds(self):
-        for mapping in ({"offset": True}, {"offset": 2, "extra": 1}, {"segments": []},
+        for mapping in ({"offset": True}, {"offset": 2, "extra": 1}, {"offset": 0, 1: 2}, {"segments": []},
                         {"segments": [{"printed_start": 1, "printed_end": 3, "pdf_start": 7}]}):
             with self.subTest(mapping=mapping), self.assertRaises(BookmarkError):
                 apply_mapping(self.draft(), mapping)

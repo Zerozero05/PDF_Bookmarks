@@ -1,5 +1,38 @@
 # 界面设计与兼容约定
 
+<a name="review-fixes"></a>
+
+## 小窗口的校对顺序 · 2026-12-30 · v3.2.0
+
+- 书名与状态保持两列。系列书名优先露出能分清卷次的数字。状态图标、当前书指针和批量框各自表示一种含义。隔行底色不能产生第三种勾选状态。
+- 筛选改变可见范围，主动选择才改变操作范围。临时筛选不替换记住的书。即使刚取消选择就退出查找、收起书单或关闭程序，下一次展开仍应保持零选。
+- 右栏按实际行高和工具条尺寸排布。原页、建议原行、两侧文字与页码、替换保护优先。清单先收表头，再减行数。高度恢复后重新展开到最多三行。窄窗仍可复看保留项、查看完整说明并用键盘换行。
+- 返回时按文件身份、条目及落点核对保存的位置。条目提示跟随选择更新，保存错误单独保留。更改全书规则前，可以在影响预览中查看哪些页码将保持原值。
+
+<a name="interaction-review"></a>
+
+## 校对细节 · 2026-12-30 · v3.2.0
+
+**一次只解决一个定位问题。** 书单固定四字状态宽度。当前书、焦点、选择和任务结果各有标记。图形在固定槽位内微调，图标和文字随实际状态同时替换。长文件名保留能识别卷次的信息，完整路径仍可查阅。参考 [Primer 的文字截断建议](https://primer.style/accessibility/patterns/truncation/) 和 [Apple 图标设计](https://developer.apple.com/design/human-interface-guidelines/icons)。
+
+**让操作可预判。** 横拖只在跨级时计算新上级。首次预告可用约 100 毫秒描出短线，继续拖动、取消、减少动态效果时直接显示结果或收起。短线表示归属，不表示插入位置。按章总览复用目录区，退出后恢复条目与筛选。参考 [Atlassian 拖放设计](https://atlassian.design/components/pragmatic-drag-and-drop/design-guidelines)、[Windows 语义缩放](https://learn.microsoft.com/en-us/windows/apps/design/controls/semantic-zoom) 和 [滚动锚定](https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Scroll_anchoring/Overview)。
+
+**把证据放在决定旁。** 局部建议使用现有裁图缓存和带标记的文本，行框不推算单字位置。印刷页、PDF 目标和相对调整量分开说明。按当前字体测量标题和页码提示，空间不足时先把页码依据换到下一行。应用前保留验证，发送和写入各自确认。参考 [Acrobat 可疑文本复核](https://helpx.adobe.com/acrobat/desktop/create-documents/scan-documents-to-pdfs/fix-scanned-text.html) 和 [Microsoft HAX 局部解释](https://www.microsoft.com/en-us/haxtoolkit/pattern/g11-a-local-explanations/)。
+
+以上采用交互思路，使用既有 Tk、Pillow 和 PDF 渲染路径实现。没有引入网页运行时、后台循环动画或新服务。
+
+<a name="parallel-review"></a>
+
+## 并排校对 · 2026-12-26 · v3.2.0
+
+**一个工作台。** 先识别正在改哪本书，再看左侧目录与右侧页面。书单标记当前书和批量选择，单书写入预览始终标明目标。标题行保留书签形标记，主体用分隔线、对齐和留白区分层次。日间用瓷白与靛蓝，夜间用墨蓝与雾蓝，护眼用暖纸与青松。页码右对齐，原书图像保持原色。
+
+**逐项核验。** 进入疑点时记住搜索、类别、条目和滚动位置。候选页保留推算依据，必须能区分“正在看”和“已设置”。AI 差异在预览侧展开，左侧仍可查看章节。差异用删除线、下划线和字段名称表达，颜色只作补充。关联调整先展开再采纳。收起后回到正文，不重发识别请求。保留用户自定义键位。
+
+**尺寸和速度。** 沿用现有 Tk/ttk，按实际可用宽度收纳次要操作。拖动分隔线时延迟重算目录原页，手动缩放不触发自动适宽。反复选行复用筛选统计。验收要比较同一批合成书的可见行数、窄窗、大字、滚动尾延迟、内存和最后显示的页面，不能用设计预览替代运行结果。
+
+**参考与取舍。** 借鉴 [Linear 的界面重排](https://linear.app/now/how-we-redesigned-the-linear-ui)整理对齐和工作区层次，参考 [Carbon 表格操作](https://www.carbondesignsystem.com/building-blocks/core/components/data-table/guidelines)分开批量选择与单项操作。参照 [Transkribus 的行与图像对照](https://help.transkribus.org/transcribing-manually-0)组织来源联动，结合 [Codex 的改动复核](https://openai.com/index/introducing-the-codex-app/)保留逐项判断和撤销。另从[扫描书签应用案例](https://www.douyin.com/video/7569566972753546505)的公开文字与[目录校准演示](https://www.bilibili.com/video/BV1U7vqBuEWG/)的简介提炼操作场景。这些材料不作为速度或准确性证据。没有引入外部界面运行库或复制第三方素材。
+
 ## 工作台与页码对照 · 2026-12-20
 
 日间用瓷白与靛蓝，夜间用墨蓝与雾蓝，护眼用暖纸与青松。暖色表示目录原页和原书签，青色表示目标页和修改结果。书单用文字和形状同时标记状态，当前打开的书与批量选中的书分别标记。标题缩略时优先保留卷号。PDF 原页不换色。

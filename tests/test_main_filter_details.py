@@ -67,6 +67,36 @@ class MainFilterDetailsTests(unittest.TestCase):
         self.main._clear_file_filters()
         self.assertEqual(self.main.file_tree.get_children(), ids)
 
+    def test_visible_only_commands_and_hidden_manifest_exclude_skips_without_retargeting(self):
+        app = self.main
+        ids = self.load()
+        app.items[ids[0]]["plan"].existing = [[1, "已有目录", 1]]
+        app.file_search.set("教材1")
+        app._filter_file_items()
+        self.assertEqual(app.file_tree.get_children(), (ids[1],))
+        app.filtered_actions.invoke("选中当前结果")
+        self.assertEqual(app.file_tree.selection(), (ids[1],))
+        app.filtered_actions.invoke("取消当前结果的勾选")
+        self.assertEqual([app.items[i]["checked"] for i in ids], [True, False, True])
+        self.assertEqual(app._hidden_target_count, 1)
+        app._show_filtered_targets()
+        self.root.update()
+        self.assertEqual(app.view_tabs.select(), str(app.manifest_page))
+        self.assertEqual(app.manifest_tree.get_children(), (ids[2],))
+        self.assertIn(str(app.items[ids[2]]["pdf_path"]), app.manifest_reason.get())
+        app.manifest_scope.invoke()
+        self.assertEqual(app.manifest_tree.get_children(), ids)
+        self.assertEqual(app.file_search.get(), "教材1")
+        self.assertEqual([app.items[i]["checked"] for i in ids], [True, False, True])
+        app.filtered_actions.invoke("勾选当前结果")
+        with patch("bookmarks_gui.messagebox.askyesno", return_value=False) as confirm:
+            app._write()
+        prompt = confirm.call_args.args[1]
+        self.assertIn("可见 1 本，筛选外 1 本", prompt)
+        self.assertIn(app.items[ids[2]]["pdf_path"].name, prompt)
+        self.assertNotIn(app.items[ids[0]]["pdf_path"].name, prompt)
+        self.assertTrue(all(item["checked"] for item in app.items.values()))
+
     def test_ctrl_a_explicitly_clears_filters_and_keeps_full_list_selection_meaning(self):
         ids = self.load()
         self.main._set_all_checked(False)
@@ -172,6 +202,227 @@ class MainFilterDetailsTests(unittest.TestCase):
             self.assertIn("将原地写入 3 个", confirm.call_args.args[1])
         self.assertFalse(self.main.busy)
         self.assertEqual(len(self.main._checked_items()), 3)
+
+    def test_same_name_keeps_folder_hint_in_queue_manifest_and_confirmation(self):
+        app = self.main
+        ids = self.load()
+        records = list(app.items.values())
+        paths = [self.folder / label / "同名.pdf" for label in ("甲卷", "乙卷")]
+        for row, path in zip(records, paths):
+            row["pdf_path"] = path
+        app._replace_items(records)
+        app._fit_queue_names()
+        app.file_search.set("教材2")
+        app._show_filtered_targets()
+        self.root.update()
+        self.assertEqual(app.manifest_tree.get_children(), ids[:2])
+        for iid, path in zip(ids, paths):
+            for tree in (app.manifest_tree, app.file_tree):
+                self.assertIn(path.parent.name, tree.set(iid, "name"))
+            app.manifest_tree.selection_set(iid)
+            app._manifest_selected()
+            self.assertIn(str(path), app.manifest_reason.get())
+        with patch("bookmarks_gui.messagebox.askyesno", return_value=False) as confirm:
+            app._write()
+        for path in paths:
+            self.assertIn(path.parent.name, confirm.call_args.args[1])
+        app._clear_file_filters()
+        app.file_tree.selection_set(ids[0])
+        app._remove_selected_files()
+        self.assertEqual(app.file_tree.set(ids[1], "name"), paths[1].name)
+
+    def test_equal_size_changes_after_prompt_cannot_redirect_a_write_or_cleanup(self):
+        app = self.main
+        ids = self.load()
+        first, second, third = (app.items[iid] for iid in ids)
+        app._toggle_item(ids[2])
+        original = first.copy()
+        cleanup = app.delete_toc.get()
+        for change in ("selection", "PDF", "JSON", "signature", "cleanup"):
+            self.assertEqual(len(app._checked_items()), 2)
+            def confirm(*_args, **_kw):
+                if change == "selection":
+                    first["checked"], third["checked"] = False, True
+                elif change == "cleanup":
+                    app.delete_toc.set(not cleanup)
+                else:
+                    field = {"PDF": "pdf_path", "JSON": "toc_path", "signature": "toc_signature"}[change]
+                    first[field] = second[field] if change != "signature" else ("changed",)
+                return True
+            with self.subTest(change=change), patch("bookmarks_gui.messagebox.askyesno", side_effect=confirm) as prompt, \
+                    patch.object(app.executor, "submit") as submit:
+                app._write()
+                prompt.assert_called_once()
+                submit.assert_not_called()
+                self.assertIn("确认期间", app.status.get())
+                self.assertFalse(app.busy)
+            first.update(original)
+            third["checked"] = False
+            if app.delete_toc.get() != cleanup:
+                app.delete_toc.set(cleanup)
+
+    def test_same_folder_spelled_with_different_case_needs_a_more_specific_suffix(self):
+        from pathlib import PureWindowsPath
+        from ui_layout import book_suffixes
+        paths = [PureWindowsPath("D:/First/Books/PDF.pdf"), PureWindowsPath("D:/Second/books/PDF.pdf")]
+        self.assertEqual(tuple(book_suffixes(paths)), ("First", "Second"))
+
+    def test_volume_edition_and_colliding_abbreviations_are_not_lost_in_confirmation(self):
+        from ui_layout import fit_write_name, write_captions
+        from tkinter import font
+        series = "Smith_2020_Introduction_to_Dynamical_Systems_"
+        names = {i: series + part + "_Revised_Edition.pdf"
+                 for i, part in enumerate(("Volume_I", "Volume_II", "第壹版", "第2版", "第3版"))}
+        labels = write_captions(names)
+        self.assertEqual(len({label for label, _ in labels.values()}), len(names))
+        for i, marker in ((0, "Volume_I"), (1, "Volume_II"), (2, "第壹版"), (3, "第2版"), (4, "第3版")):
+            self.assertIn(marker, labels[i][0])
+        body = font.nametofont("TkDefaultFont", root=self.root)
+        width = body.measure("II…") + 1
+        for i, marker in enumerate(("I", "II")):
+            self.assertEqual(fit_write_name(names[i], body, width, labels[i][1]), marker + "…")
+        app = self.main
+        ids = self.load()
+        records = list(app.items.values())
+        for i in range(2):
+            records[i]["pdf_path"] = self.folder / names[i]
+        app._replace_items(records)
+        app.file_search.set("教材2")
+        app._show_filtered_targets()
+        self.root.update()
+        app._fit_queue_names()
+        tree = app.manifest_tree
+        self.assertNotEqual(tree.set(ids[0], "name"), tree.set(ids[1], "name"))
+        with patch("bookmarks_gui.messagebox.askyesno", return_value=False) as confirm:
+            app._write()
+        prompt = confirm.call_args.args[1]
+        for i in range(2):
+            self.assertIn(labels[i][0], prompt)
+            self.assertEqual(app.items[ids[i]]["pdf_path"].name, names[i])
+        self.assertEqual([iid for iid, _ in app._checked_items()], list(ids))
+
+    def test_check_and_progress_keep_fitted_volume_in_both_visible_lists(self):
+        app = self.main
+        ids = self.load()
+        books = list(app.items.values())
+        for i, part in enumerate(("Volume_I", "Volume_II")):
+            books[i]["pdf_path"] = self.folder / ("Long_Introduction_to_Dynamical_Systems_" + part + "_Revised.pdf")
+        app._replace_items(books)
+        app.view_tabs.select(app.manifest_page)
+        app.manifest_tree.column("name", width=145, stretch=False)
+        self.root.update()
+        app._fit_queue_names()
+
+        def pair(tree):
+            return [tree.set(iid, "name") for iid in ids[:2]]
+
+        labels = {tree: pair(tree) for tree in (app.manifest_tree, app.file_tree)}
+        app._change_checks(ids[:2])
+        app.items[ids[0]]["state"] = "写入中"
+        app._paint_item(ids[0])
+        for tree, before in labels.items():
+            with self.subTest(tree=tree):
+                self.assertNotEqual(*before)
+                self.assertTrue(all("…" in text for text in before))
+                # Read before Tk's delayed width fitting can mask a label reset.
+                self.assertEqual(pair(tree), before)
+
+    def test_multi_space_updates_only_changed_checks_and_keeps_manifest_focus(self):
+        app = self.main
+        ids = self.load()
+        app._toggle_item(ids[1])
+        app.items[ids[2]]["error"] = "预览失败"
+        app.items[ids[2]]["ready"] = False
+        app.file_tree.selection_set(ids)
+        app.view_tabs.select(app.manifest_page)
+        self.root.update()
+        tree = app.manifest_tree
+        tree.selection_set(ids[1])
+        tree.focus(ids[1])
+        with patch.object(app, "_update_write_button", wraps=app._update_write_button) as update, \
+                patch.object(tree, "delete", wraps=tree.delete) as remove:
+            app._file_space(None)
+            update.assert_called_once()
+            remove.assert_not_called()
+        self.assertEqual([app.items[i]["checked"] for i in ids], [False, True, True])
+        self.assertEqual([iid for iid, _ in app._checked_items()], [ids[1]])
+        self.assertEqual(tree.focus(), ids[1])
+        self.assertEqual(tree.selection(), (ids[1],))
+        self.assertEqual(tree.set(ids[1], "effect"), "添加书签")
+        self.assertEqual(tree.set(ids[0], "effect"), "未勾选")
+
+    def test_partial_write_retry_rechecks_only_failed_pairs_and_still_confirms(self):
+        import json
+        import pymupdf
+
+        app = self.main
+        app.backup.set(False)
+        app.clear_cache.set(False)
+        app.delete_toc.set(False)
+        app.existing.set("跳过已有书签")
+        batch = self.folder / "本轮写入"
+        batch.mkdir()
+
+        def create_pdf(n, existing=False):
+            pdf = batch / f"测试{n}.pdf"
+            with pymupdf.open() as doc:
+                doc.new_page().insert_text((70, 70), f"Test {n}")
+                if existing:
+                    doc.set_toc([[1, "Original", 1]])
+                doc.save(pdf)
+            pdf.with_suffix(".toc.json").write_text(json.dumps({
+                "version": 1, "bookmarks": [{"title": f"Book {n}", "pdf_page": 1}]}), encoding="utf8")
+            return pdf
+
+        paths = [create_pdf(i, existing=i == 2) for i in range(3)]
+        original = [p.read_bytes() for p in paths]
+        app.mode.set("batch")
+        app.folder.set(str(batch))
+        app._preview()
+        self.pump(lambda: not app.busy)
+        app._set_all_checked(True)
+        real_write = app.write_workspace_plan
+
+        def partial(plan, options, store):
+            if plan.pdf_path == paths[1]:
+                raise PermissionError("合成测试文件占用")
+            return real_write(plan, options, store)
+
+        with patch.object(app, "write_workspace_plan", side_effect=partial), \
+                patch("bookmarks_gui.messagebox.askyesno", return_value=True), \
+                patch("bookmarks_gui.messagebox.showerror") as error:
+            app._write()
+            self.pump(lambda: not app.busy)
+            error.assert_called_once()
+        by_path = {r["pdf_path"]: r for r in app.items.values()}
+        self.assertEqual([by_path[p]["write_result"]["status"] for p in paths], ["written", "failed", "skipped"])
+        self.assertEqual([by_path[p]["checked"] for p in paths], [False, True, False])
+        self.assertIn("重新预览失败项", app.write_button.cget("text"))
+        self.assertNotEqual(paths[0].read_bytes(), original[0])
+        self.assertEqual([p.read_bytes() for p in paths[1:]], original[1:])
+        paths.append(create_pdf(3))
+        after_first = [p.read_bytes() for p in paths]
+        app.file_filter.set("写入失败")
+        with patch("bookmarks_gui.messagebox.askyesno") as confirm, \
+                patch("bookmarks_gui.discover_pairs", side_effect=AssertionError("不应重新扫描文件夹")):
+            app.write_button.invoke()
+            self.pump(lambda: not app.busy)
+            confirm.assert_not_called()
+        self.assertEqual(len(app.items), 3)
+        self.assertEqual([row["pdf_path"] for _, row in app._checked_items()], [paths[1]])
+        self.assertEqual([r["write_result"]["status"] for r in app.items.values() if r["write_result"]],
+                         ["written", "skipped"])
+        with patch("bookmarks_gui.messagebox.askyesno", return_value=False) as confirm:
+            app.write_button.invoke()
+            self.assertIn("将原地写入 1 个", confirm.call_args.args[1])
+        self.assertEqual(after_first, [p.read_bytes() for p in paths])
+        with patch("bookmarks_gui.messagebox.askyesno", return_value=True) as confirm:
+            app.write_button.invoke()
+            self.pump(lambda: not app.busy)
+            confirm.assert_called_once()
+        self.assertEqual([i for i, p in enumerate(paths) if after_first[i] != p.read_bytes()], [1])
+        with pymupdf.open(paths[1]) as doc:
+            self.assertEqual(doc.get_toc(), [[1, "Book 1", 1]])
 
     def test_long_selected_book_uses_one_line_and_exposes_full_path(self):
         self.load()

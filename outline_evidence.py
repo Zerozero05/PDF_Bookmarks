@@ -174,7 +174,7 @@ class Fix:
     reason: str
 
 
-def audit(doc, draft, rows, protected=(), cancel=None, warnings=None, *, body=None):
+def audit(doc, draft, rows, protected=(), cancel=None, warnings=None, *, body=None, anchors=None):
     by_title = defaultdict(list)
     for row in rows:
         by_title[key(row.text)].append(row)
@@ -183,7 +183,8 @@ def audit(doc, draft, rows, protected=(), cancel=None, warnings=None, *, body=No
     groups = []
     for i, entry in enumerate(draft.entries):
         _cancelled(cancel)
-        if entry.confirmed or entry.reset_point or i in protected or entry.title == "目录":
+        locked = entry.confirmed or entry.reset_point or i in protected
+        if entry.title == "目录" or (locked and anchors is None):
             continue
         title = key(entry.title)
         short = len(title) < 4
@@ -192,7 +193,7 @@ def audit(doc, draft, rows, protected=(), cancel=None, warnings=None, *, body=No
         heading = matches[0] if len(matches) == 1 else None
         link = links.get(i)
         if heading and link and link != heading.page:
-            if warnings is not None:
+            if warnings is not None and not locked:
                 warnings.append(f"《{entry.title}》正文在第 {heading.page} 页，内部链接到第 {link} 页，保留原值。")
             continue
         if heading and short:
@@ -201,18 +202,57 @@ def audit(doc, draft, rows, protected=(), cancel=None, warnings=None, *, body=No
             if not (link == heading.page or (prominent and heading.rect[1] < .45)):
                 heading = None
         number = heading.page if heading else link
-        if not number:
-            if warnings is not None and len(matches) > 1 and entry.pdf_page not in {r.page for r in matches}:
+        if not number or not 1 <= number <= draft.page_count or number in directory:
+            if warnings is not None and not locked and len(matches) > 1 and entry.pdf_page not in {r.page for r in matches}:
                 warnings.append(f"《{entry.title}》有多处同名标题，需手动定位。")
             continue
         point = heading.point if heading else None
-        if number == entry.pdf_page and (entry.target_point or not point):
-            continue
         why = "正文标题" if heading else "原目录链接"
+        if anchors is not None and number == entry.pdf_page:
+            anchors[i] = why
+        if locked or (number == entry.pdf_page and (entry.target_point or not point)):
+            continue
         delta = number - entry.pdf_page if entry.pdf_page else None
         fix = Fix(i, number, point, why)
-        if delta and groups and groups[-1][0] == delta and groups[-1][1][-1].index == i-1:
+        if (delta and groups and groups[-1][0] == delta and groups[-1][1][-1].index == i-1
+                and _same_page_run(draft.entries[i-1], entry)):
             groups[-1][1].append(fix)
         else:
             groups.append((delta, [fix]))
     return groups
+
+
+def _same_page_run(left, right):
+    a, b = left.printed_page, right.printed_page
+    return (a is None and b is None) or (a and b and b >= a and
+            left.pdf_page - a == right.pdf_page - b)
+
+
+def audit_detail(draft, fixes, anchors):
+    """Show the observed boundary, never extrapolate to pages between two headings."""
+    entries = draft.entries
+    first = fixes[0]
+    start = first.index
+    row = entries[start]
+    lines = []
+    if row.pdf_page != first.page:
+        before = []
+        for index in range(start - 1, max(-1, start - 3), -1):
+            prev, following = entries[index:index+2]
+            if (index not in anchors or not prev.printed_page or not following.printed_page
+                    or prev.printed_page >= following.printed_page
+                    or prev.pdf_page >= (first.page if index + 1 == start else following.pdf_page)):
+                break
+            before.append(f"印刷 {prev.printed_page} → PDF {prev.pdf_page}（偏移 {prev.pdf_page-prev.printed_page:+d}）")
+        if row.printed_page:
+            old = before[0] if before else "前项无连续依据"
+            lines.append(f"{old}　｜　候选 印刷 {row.printed_page} → PDF {first.page}（偏移 {first.page-row.printed_page:+d}）")
+            if len(before) > 1:
+                lines.append(f"再前一项　{before[1]}")
+        else:
+            lines.append("无可比数字印刷页，仅核对 PDF 目标。")
+    for fix in fixes:
+        entry = entries[fix.index]
+        printed = f"印刷 {entry.printed_page} · " if entry.printed_page else ""
+        lines.append(f"第 {fix.index+1} 项　{printed}PDF {entry.pdf_page or '—'} → {fix.page} · {fix.reason}　{entry.title}")
+    return "\n".join(lines)

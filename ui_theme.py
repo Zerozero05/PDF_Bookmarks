@@ -16,51 +16,53 @@ import zlib
 
 # Outline selection has the strongest fill. A shelf selection can span hundreds
 # of rows. Source and target also identify the two sides of a comparison.
+BOOK_CHECK_GAP = 5
+
 PALETTES = {
     "light": {
-        "background": "#f2f4f9", "surface": "#ffffff", "foreground": "#19243a",
-        "muted": "#384761", "border": "#d5dce8", "edge": "#7d899f", "input_background": "#fdfdff",
-        "heading": "#e6eaf3", "hover": "#eff3ff", "pressed": "#e0e6ff", "disabled": "#59677f",
-        "accent": "#455ad5", "action": "#3545af", "action_foreground": "#ffffff", "accent_active": "#25328b",
-        "checkmark": "#ffffff", "selected_background": "#cbd9ff", "selected_foreground": "#152d70",
-        "pending": "#7c3c09", "context": "#414f66", "error": "#90203e", "success": "#065344",
-        "masthead": "#ffffff", "masthead_text": "#25324c", "masthead_hint": "#424f69",
-        "document_bar": "#e2eefa", "document_text": "#344465",
-        "paper_surround": "#dfe5ef", "chapter": "#f3f5fa", "shelf_selection": "#e7edf8", "shelf_hover": "#f4f6fc",
-        "write_end": "#aec9eb", "write_ink": "#1f4279",
-        "review_bar": "#e5eafe", "review_end": "#b2c2fc", "review_ink": "#192c68",
+        "background": "#f0f4fa", "surface": "#ffffff", "foreground": "#192744",
+        "muted": "#384761", "border": "#d4deec", "edge": "#78869f", "input_background": "#ffffff",
+        "heading": "#ebf0f8", "hover": "#eef3ff", "pressed": "#e2eafe", "disabled": "#58667c",
+        "accent": "#4052bf", "action": "#2d409a", "action_foreground": "#ffffff", "accent_active": "#22327e",
+        "checkmark": "#ffffff", "selected_background": "#cbdafb", "selected_foreground": "#152d70",
+        "pending": "#773506", "context": "#414f66", "error": "#90203e", "success": "#065344",
+        "masthead": "#ffffff", "masthead_text": "#243252", "masthead_hint": "#424f69",
+        "document_bar": "#edf3fc", "document_text": "#344465",
+        "paper_surround": "#e5ebf4", "chapter": "#f1f5fa", "shelf_selection": "#e2eafe", "shelf_hover": "#f5f7fd",
+        "write_end": "#bdd3f2", "write_ink": "#1f4279",
+        "review_bar": "#ffffff", "review_end": "#d0dbff", "review_ink": "#192744",
         "source_tint": "#fff0d8", "source_ink": "#653709", "target_tint": "#d8f2ed", "target_ink": "#094940",
-        "ai_tint": "#f3efff", "ai_ink": "#523681", "ribbon": "#b8641c", "shadow": "#243257",
+        "ai_tint": "#f3efff", "ai_ink": "#553590", "ribbon": "#2d409a", "shadow": "#243257",
     },
     "dark": {
-        "background": "#101522", "surface": "#1b2333", "foreground": "#e4ebf7",
-        "muted": "#c6d3ea", "border": "#354258", "edge": "#8093b0", "input_background": "#141c2b",
-        "heading": "#303e55", "hover": "#29374e", "pressed": "#304568", "disabled": "#97a8c3",
-        "accent": "#98baff", "action": "#aecbff", "action_foreground": "#102346", "accent_active": "#cde0ff",
+        "background": "#141d2c", "surface": "#1c2536", "foreground": "#edf2ff",
+        "muted": "#c6d3ea", "border": "#354258", "edge": "#8093b0", "input_background": "#172132",
+        "heading": "#2a3850", "hover": "#29374e", "pressed": "#2b3c5b", "disabled": "#97a8c3",
+        "accent": "#98baff", "action": "#b8d2ff", "action_foreground": "#102346", "accent_active": "#cde0ff",
         "checkmark": "#102346", "selected_background": "#2c4b7e", "selected_foreground": "#f3f7ff",
-        "pending": "#ffd094", "context": "#bbcbe1", "error": "#ffb2bf", "success": "#83e1c1",
-        "masthead": "#1b2333", "masthead_text": "#e5ebfa", "masthead_hint": "#bdcde7",
+        "pending": "#ffcc84", "context": "#bbcbe1", "error": "#ffc1ca", "success": "#83e1c1",
+        "masthead": "#1c2536", "masthead_text": "#e5ebfa", "masthead_hint": "#bdcde7",
         "document_bar": "#21364b", "document_text": "#c6d7f2",
-        "paper_surround": "#293548", "chapter": "#242f43", "shelf_selection": "#27374e", "shelf_hover": "#232d41",
+        "paper_surround": "#253044", "chapter": "#283449", "shelf_selection": "#253858", "shelf_hover": "#222e44",
         "write_end": "#435d85", "write_ink": "#d3e7ff",
-        "review_bar": "#202e4b", "review_end": "#394c75", "review_ink": "#e7eeff",
+        "review_bar": "#1c2536", "review_end": "#394c75", "review_ink": "#edf2ff",
         "source_tint": "#493726", "source_ink": "#ffdda9", "target_tint": "#1b4344", "target_ink": "#aef5e6",
-        "ai_tint": "#393456", "ai_ink": "#e5dbff", "ribbon": "#f2b976", "shadow": "#020714",
+        "ai_tint": "#352f50", "ai_ink": "#ddcaff", "ribbon": "#b8d2ff", "shadow": "#020714",
     },
     "eye_care": {
-        "background": "#dcddd0", "surface": "#e6e7d6", "foreground": "#2e3029",
-        "muted": "#343c35", "border": "#c6c7b8", "edge": "#717b6e", "input_background": "#ecede1",
-        "heading": "#d5d4c3", "hover": "#d6e1d4", "pressed": "#c8dbc9", "disabled": "#525d53",
-        "accent": "#246755", "action": "#195344", "action_foreground": "#fffcf0", "accent_active": "#0c3d32",
-        "checkmark": "#fffcf0", "selected_background": "#a5cfb9", "selected_foreground": "#0c392c",
-        "pending": "#65330e", "context": "#3b433c", "error": "#782031", "success": "#134832",
-        "masthead": "#e6e7d6", "masthead_text": "#263b32", "masthead_hint": "#394438",
-        "document_bar": "#dfe3d1", "document_text": "#34433a",
-        "paper_surround": "#d4d0c1", "chapter": "#dddbcc", "shelf_selection": "#d1dccd", "shelf_hover": "#e1e2d6",
+        "background": "#dedfcf", "surface": "#e7e8d9", "foreground": "#253b33",
+        "muted": "#343f37", "border": "#c9cbb9", "edge": "#68796d", "input_background": "#eceddf",
+        "heading": "#d9dbca", "hover": "#dce6d8", "pressed": "#ccdccc", "disabled": "#525d53",
+        "accent": "#246755", "action": "#134f42", "action_foreground": "#fffcf0", "accent_active": "#0c3d32",
+        "checkmark": "#fffcf0", "selected_background": "#b4d3c2", "selected_foreground": "#0c392c",
+        "pending": "#70340a", "context": "#3b433c", "error": "#782031", "success": "#134832",
+        "masthead": "#e7e8d9", "masthead_text": "#263b32", "masthead_hint": "#394438",
+        "document_bar": "#e2e5d5", "document_text": "#34433a",
+        "paper_surround": "#d6d3c5", "chapter": "#e1dfce", "shelf_selection": "#d4e0d1", "shelf_hover": "#e0e6d8",
         "write_end": "#afc6b9", "write_ink": "#254638",
-        "review_bar": "#f0e5ca", "review_end": "#e4c899", "review_ink": "#193e32",
-        "source_tint": "#f6e5c6", "source_ink": "#643309", "target_tint": "#c4dfd1", "target_ink": "#0f3d33",
-        "ai_tint": "#e6ddef", "ai_ink": "#4c3556", "ribbon": "#b25a1c", "shadow": "#463925",
+        "review_bar": "#e7e8d9", "review_end": "#d0e1d0", "review_ink": "#193e32",
+        "source_tint": "#fae9cd", "source_ink": "#643309", "target_tint": "#d7e9d9", "target_ink": "#0f3d33",
+        "ai_tint": "#eee4f3", "ai_ink": "#4b3063", "ribbon": "#134f42", "shadow": "#463925",
     },
 }
 
@@ -138,6 +140,7 @@ def _settings(palette, rowheight, scale=100):
         "PaperHeading.TLabel": {"configure": {"font": "PdfPaneTitle", "foreground": p["foreground"],
                                                "background": p["surface"]}},
         "PaneHeading.TLabel": {"configure": {"font": "PdfPaneTitle", "foreground": p["foreground"]}},
+        "FocusedBook.TLabel": {"configure": {"background": p["selected_background"], "foreground": p["selected_foreground"]}},
         "PaperDetail.TLabel": {"configure": {"background": p["surface"], "foreground": p["muted"]}},
         "PaperError.TLabel": {"configure": {"background": p["surface"], "foreground": p["error"]}},
         "ReaderHint.TLabel": {"configure": {"background": p["paper_surround"], "foreground": p["muted"]}},
@@ -264,7 +267,9 @@ def _settings(palette, rowheight, scale=100):
     settings["Finder.TButton"] = {"configure": {
         "padding": (12, 3), "background": p["background"], "foreground": p["masthead_hint"]},
         "map": {"foreground": disabled}}
-    settings["Commit.Accent.TButton"] = {"configure": {"padding": (10, 4)}}
+    # Keep the output bar and outline stationary while the AI panel owns the primary action.
+    for name in ("Commit.Accent.TButton", "Commit.Secondary.TButton"):
+        settings[name] = {"configure": {"padding": (10, 4)}}
     settings["Compare.TButton"] = {
         "configure": {"padding": (7, 3), "foreground": p["ai_ink"], "background": p["ai_tint"]},
         "map": {"foreground": disabled, "background": [("disabled", p["background"]),
@@ -406,7 +411,7 @@ def _symbol(owner, name, ink, *, size=16, gap=5, height=None):
             line((3, y), (x-7, y))
             line((x+7, y), (61, y))
             draw.ellipse((x-9, y-9, x+9, y+9), outline=ink, width=5)
-    elif name == "Write":
+    elif name in ("Write", "WriteQuiet"):
         line((12, 58), (12, 10), (16, 6), (48, 6), (52, 10),
              (52, 58), (32, 44), (12, 58))
     elif name == "Review":
@@ -420,14 +425,17 @@ def _symbol(owner, name, ink, *, size=16, gap=5, height=None):
         line((39, 30), (52, 30), width=5)
         line((45, 24), (45, 36), width=5)
     elif name == "book_done":
-        line((5, 31), (25, 51), (60, 10), width=11)
+        line((5, 29), (25, 49), (59, 10), width=11)
+    elif name == "book_current":
+        # Align the triangle by its visual centre, independent of the fallback font.
+        draw.polygon([(15, 4), (62, 32), (15, 60)], fill=ink)
     elif name == "book_pending":
         draw.ellipse((6, 6, 57, 57), outline=ink, width=9)
         draw.pieslice((6, 6, 57, 57), 270, 90, fill=ink)
     elif name == "book_busy":
         draw.arc((5, 5, 58, 58), -90, 190, fill=ink, width=11)
     elif name == "book_error":
-        draw.polygon([(32, 1), (63, 57), (1, 57)], fill=ink)
+        draw.polygon([(32, 0), (62, 54), (2, 54)], fill=ink)
         draw.rectangle((28, 21, 36, 37), fill=0)
         draw.rectangle((28, 42, 36, 49), fill=0)
     elif name == "book_neutral":
@@ -442,7 +450,7 @@ def _symbol(owner, name, ink, *, size=16, gap=5, height=None):
     glyph = Image.new("RGBA", mask.size, ink)
     glyph.putalpha(mask)
     image = Image.new("RGBA", (size + gap, height))
-    image.paste(glyph, (0, (height - size) // 2))
+    image.paste(glyph, (0, (height - size + 1) // 2))
     data, stride = image.tobytes(), image.width * 4
     return _rgba_photo(owner, image.size, b"".join(b"\0" + data[i:i+stride] for i in range(0, len(data), stride)))
 
@@ -460,6 +468,12 @@ def book_status_icons(tree, line_height):
                                     ("book_busy", "accent"), ("book_done", "success"), ("book_error", "error"))}
         cache[theme] = (line_height, icons)
     return cache[theme][1]
+
+
+def book_pointer(tree, line_height):
+    color = ttk.Style(tree).lookup("BookMarker.TLabel", "foreground")
+    return _symbol(tree, "book_current", color, size=min(10, max(8, round(line_height * .5))),
+                   gap=0, height=line_height)
 
 
 def _rounded_face(owner, fill, outline, thickness, backdrop, inset=(0, 0), tile=(64, 28), radius=4,
@@ -665,6 +679,7 @@ def _control_elements(owner, theme_name, palette, settings):
             ("Shelf", "Shelf.TButton", "Settings.Navigation.face", "masthead_text"),
             ("Finder", "Finder.TButton", "PdfFinder.face", "masthead_hint"),
             ("Compare", "Compare.TButton", "PdfCompare.face", "ai_ink"),
+            ("WriteQuiet", "Commit.Secondary.TButton", "PdfQuiet.face", "foreground"),
             ("Write", "Commit.Accent.TButton", "PdfPrimary.face", "action_foreground")):
         icon_name = "Pdf" + role + ".icon"
         icon = images[icon_name] = _symbol(owner, role, p[color])
@@ -771,9 +786,24 @@ def _control_elements(owner, theme_name, palette, settings):
             {"border": (8, 0, 8, 0), "height": 1, "width": 1, "sticky": "nswe"})}
         settings[style + ".Row"] = {"layout": [
             ("Treeitem.row", {"sticky": "nswe", "children": [(element, {"sticky": "nswe"})]})]}
+    # A compact batch already has a solid selection fill. Keep the books distinct with
+    # one thin separator instead of stretching a rounded image around every visible row.
+    elements["PdfBook.divider"] = {"element create": (
+        "image", images["row_idle"], ("selected", strip("batch_divider", p["surface"], 3, 384)),
+        {"width": 1, "height": 3, "sticky": "ew"})}
+    settings["Batch.BookList.Treeview.Row"] = {"layout": [
+        ("Treeitem.row", {"sticky": "nswe", "children": [
+            ("PdfBook.divider", {"side": "bottom", "sticky": "ew"})]})]}
     # The flat title column needs no disclosure control. Only the status cell draws the dot.
     settings["BookList.Treeview.Item"] = {"configure": {"padding": (3, 0, 5, 0)}, "layout": [
         ("Treeitem.padding", {"sticky": "nswe", "children": [
+            ("Treeitem.text", {"sticky": "nswe"})]})]}
+    elements["PdfBook.gap"] = {"element create": (
+        "image", images["row_idle"], {"width": BOOK_CHECK_GAP, "height": 1})}
+    settings["Multi.BookList.Treeview.Item"] = {"configure": {"padding": (3, 0, 5, 0)}, "layout": [
+        ("Treeitem.padding", {"sticky": "nswe", "children": [
+            ("PdfBook.indicator", {"side": "left", "sticky": ""}),
+            ("PdfBook.gap", {"side": "left"}),
             ("Treeitem.text", {"sticky": "nswe"})]})]}
     settings["BookList.Treeview.Cell"] = {"layout": [
         ("Treeitem.image", {"side": "left", "sticky": ""}),
@@ -920,6 +950,10 @@ def apply_theme(root, name="light"):
             ("disabled", images["disabled_unselected"]),
             ("selected", images["selected"]), ("alternate", images["alternate"]),
             {"sticky": ""})}
+        # Treeview sets 'alternate' on striped rows. Only genuine
+        # checkbuttons use that state to represent a partial selection.
+        settings["PdfBook.indicator"] = {"element create": (
+            "image", images["unselected"], ("selected", images["selected"]), {"sticky": ""})}
         style.theme_create(registered, parent="clam", settings=_control_elements(owner, registered, palette, settings))
         owner.__dict__.setdefault("_pdf_checkbutton_images", {})[registered] = images
     elif dimensions[registered] != (scale, rowheight):
@@ -1056,6 +1090,7 @@ def refresh_theme_widgets(widget):
             current.tag_configure("book_done", foreground=palette["success"])
             current.tag_configure("book_hover", background=palette["shelf_hover"])
             current.tag_configure("context", foreground=palette["context"])
+            current.tag_configure("comparison_row", foreground=palette["ai_ink"], background=palette["ai_tint"])
             current.tag_configure("outline_heading", font="PdfOutlineTitle", background=palette["chapter"])
         elif isinstance(current, ttk.Entry):
             if str(current.cget("font")) in ("TkDefaultFont", "TkTextFont"):
@@ -1126,6 +1161,44 @@ class DetailTransition:
                 self.timer = self.frame = None
 
         advance()
+
+
+class LevelCue(tk.Canvas):
+    """A single temporary mark, confined to the level cell during a pointer grab."""
+
+    def __init__(self, tree):
+        super().__init__(tree, borderwidth=0, highlightthickness=0, takefocus=False)
+        self.motion = DetailTransition(tree)
+
+    def hide(self):
+        self.motion.cancel()
+        self.place_forget()
+
+    def show(self, row, level, *, animate):
+        self.hide()
+        cell = self.master.bbox(str(row), "level")
+        if not cell:
+            return
+        x, y, w, h = cell
+        theme = ttk.Style(self).theme_use().removeprefix("pdf_")
+        colors = PALETTES.get(theme, PALETTES["light"])
+        ink = colors["selected_foreground"] if level else colors["error"]
+        self.configure(background=colors["selected_background"] if level else colors["surface"])
+        self.delete("all")
+        self.place(x=x, y=y, width=w, height=h)
+        self.create_rectangle(1, 1, w-2, h-2, outline=ink)
+        self.create_text(w*.64 if level else w/2, h/2, text=str(level or "×"), fill=ink, font="TkDefaultFont")
+        if not level:
+            return
+        line = self.create_line(0, 0, 0, 0, fill=ink, width=2)
+
+        def draw(t):
+            self.coords(line, w*.16, h*.30, w*.16, h*.60, w*(.16+.16*t), h*.60)
+
+        if animate:
+            self.motion.play(draw, duration=.10)
+        else:
+            draw(1)
 
 
 def animate_workspace_marker(notebook, transition):

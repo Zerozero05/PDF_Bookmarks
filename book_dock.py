@@ -198,7 +198,7 @@ class BookDock:
         else:
             # Use spare space for book titles, retaining the existing work area at minimum size.
             spare = self._size[0] - self.owner.minsize()[0]
-            preferred = min(self.panel_width(), max(spare, min(252, 170 + spare)))
+            preferred = min(self.panel_width(), 170 + max(0, spare) // 2)
         return self._bounded_width(preferred)
 
     def _start_drag(self, event):

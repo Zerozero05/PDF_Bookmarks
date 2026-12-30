@@ -140,6 +140,38 @@ class EditorBatchSourceTests(unittest.TestCase):
         self.assertFalse(self.editor.source_crop_frame.winfo_ismapped())
         self.assertEqual(str(self.editor.source_crop_label.cget("image")), "")
 
+    def test_resize_keeps_the_same_line_until_replacement_and_skips_unchanged_width(self):
+        ed = self.editor
+        ed.draft.entries[1].source_page = 1
+        ed.draft.entries[1].source_rect = (.1, .1, .8, .15)
+        self.choose(1)
+        ed.source_compare.set(True)
+        ed._auto_source_width = False
+        ed._cancel_zoom()
+        with patch.object(ed.canvas, "winfo_width", return_value=299) as width:
+            ed._update_source_crop()
+            self.spin(lambda: ed._source_photo is not None)
+            first, token = ed._source_photo, ed._source_token
+            ed._cancel_zoom()
+            ed._fit_source()
+            self.assertIs(ed._source_photo, first)
+            self.assertEqual(ed._source_token, token)
+            width.return_value = 440
+            ed._fit_source()
+            self.assertGreater(ed._source_token, token)
+            self.assertIs(ed._source_photo, first)
+            pending = ed._source_future
+            ed._fit_source()
+            self.assertIs(ed._source_future, pending)
+            self.spin(lambda: ed._source_photo is not None and ed._source_photo is not first)
+            self.assertGreater(ed._source_photo.width(), first.width())
+            width.return_value = 510
+            ed._fit_source()
+            ed.source_compare.set(False)
+            ed._update_source_crop()
+            self.assertIsNone(ed._source_photo)
+            self.assertFalse(ed.source_crop_frame.winfo_manager())
+
     def test_hiding_pending_source_ignores_late_crop_and_close_releases_image(self):
         self.editor.draft.entries[1].source_page = 1
         self.editor.draft.entries[1].source_rect = (.1, .1, .8, .15)
@@ -156,10 +188,14 @@ class EditorBatchSourceTests(unittest.TestCase):
             self.editor.source_compare.set(True)
             self.editor._update_source_crop()
             self.assertTrue(entered.wait(3))
+            pending = self.editor._source_future
             self.editor.source_compare.set(False)
             self.editor._update_source_crop()
             release.set()
-            self.spin(lambda: self.editor._source_future.done())
+            self.spin(pending.done)
+            pending.result()
+            self.assertIsNone(self.editor._source_future)
+            self.assertFalse(self.editor.source_crop_frame.winfo_manager())
             self.assertIsNone(self.editor._source_photo)
         self.editor.source_compare.set(True)
         self.editor._update_source_crop()

@@ -1,6 +1,7 @@
 """Scanned-directory OCR regressions use synthetic PDFs and local fake outputs."""
 
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import threading
@@ -46,6 +47,148 @@ class OCRRecognitionTests(unittest.TestCase):
         self.assertFalse(any(entry.confirmed for entry in draft.entries))
         self.assertTrue(engine.use_cls, "OCR retry must restore angle-classification state")
         return draft
+
+    def test_ocr_blas_limit_respects_process_settings_and_unwinds_on_import_error(self):
+        key = "OPENBLAS_NUM_THREADS"
+        for defined in ("", key, "OMP_NUM_THREADS", "GOTO_NUM_THREADS", "OPENBLAS_DEFAULT_NUM_THREADS"):
+            env = {defined: "4"} if defined else {}
+            expected = env.copy() if defined else {key: "1"}
+            seen = []
+
+            def unavailable(name, *_args, **_kwargs):
+                seen.append((name, env.copy()))
+                raise ImportError("unavailable")
+
+            with patch.object(generation, "os", SimpleNamespace(environ=env)):
+                with patch("builtins.__import__", side_effect=unavailable):
+                    with self.assertRaises(ImportError):
+                        generation._ocr_arrays()
+                self.assertEqual(seen, [("numpy", expected)])
+                self.assertEqual(env, {defined: "4"} if defined else {})
+                self.assertIs(generation._ocr_arrays(), np)
+                self.assertEqual(env, {defined: "4"} if defined else {})
+
+    def test_only_identical_classification_pixels_avoid_second_read(self):
+        # Same crop dimensions and almost identical pixels must still permit correction.
+        rows = ["Contents", "第一章 基础 .... 1", "§1.1 定义 .... 2"]
+        crops = [np.zeros((5, 7, 3), dtype=np.uint8) for _ in rows]
+
+        class LocalOCR:
+            use_cls = True
+
+            def __init__(self, params):
+                self.calls = []
+
+            def run_ocr_steps(self, image, record):
+                return None, SimpleNamespace(img_list=self.aligned), output(rows), crops
+
+            def __call__(self, image, use_cls):
+                self.calls.append(use_cls)
+                return self.run_ocr_steps(image, {})[2]
+
+        module = SimpleNamespace(RapidOCR=LocalOCR, __file__=str(self.pdf))
+        with patch.dict(sys.modules, rapidocr=module), patch.object(generation, "_OCR", None), \
+                patch.object(Path, "is_file", return_value=True):
+            engine = generation._engine()
+        changed = [item.copy() for item in crops]
+        changed[-1][0, 0, 0] = 1
+        with pymupdf.open(self.pdf) as document:
+            pix = document[0].get_pixmap()
+        with patch.object(generation, "_engine", return_value=engine):
+            for aligned, calls in (([item.copy() for item in crops], [True]),
+                                   (changed, [True, False]), (crops[:2], [True, False]),
+                                   (None, [True, False]), (crops, [True])):
+                engine.aligned = aligned
+                engine.calls.clear()
+                self.assertEqual(len(generation._ocr_lines(pix)), 3)
+                self.assertEqual(engine.calls, calls)
+
+    def test_inverted_toc_restores_reading_order_and_original_source_location(self):
+        reversed_rows = ["9 Solutions 5", "5 Equations 4", "4 Geometry 3", "Contents"]
+        corrected = ["Contents", "1 Geometry 2", "2 Equations 3", "3 Solutions 4"]
+        with pymupdf.open(self.pdf) as document:
+            pix = document[0].get_pixmap()
+        with patch.object(generation, "_engine") as factory:
+            engine = factory.return_value
+            engine.use_cls = True
+            engine.same_orientation = True
+            engine.mostly_inverted = True
+            engine.side_effect = [output(reversed_rows), output(corrected)]
+            lines = generation._ocr_lines(pix, column_mode="single")
+            self.assertEqual([row[1] for row in generation._parse(lines)], [2, 3, 4])
+            self.assertEqual(lines[1].rect, (40, 300, 280, 320))
+            self.assertGreater(lines[1].rect[1], lines[2].rect[1])
+            self.assertTrue(engine.use_cls)
+        self.assertEqual(self.pdf.read_bytes(), self.original)
+
+    def test_wrong_orientation_vote_does_not_replace_good_or_more_complete_rows(self):
+        good = ["Contents", "1 Geometry 2", "2 Equations 3", "3 Solutions 4"]
+        bad = ["9 Solutions 5", "5 Equations 4", "4 Geometry 3", "Contents"]
+        with pymupdf.open(self.pdf) as document:
+            pix = document[0].get_pixmap()
+        with patch.object(generation, "_engine") as factory:
+            engine = factory.return_value
+            engine.use_cls = True
+            engine.same_orientation = True
+            for original, vote, retry in ((bad, False, None), (good, True, None),
+                                          (bad, True, good[:-1]), (bad, True, bad)):
+                engine.mostly_inverted = vote
+                engine.reset_mock()
+                engine.side_effect = [output(original)] + ([output(retry)] if retry else [])
+                lines = generation._ocr_lines(pix)
+                self.assertEqual([row.text for row in lines], original)
+                self.assertEqual(engine.call_count, 2 if retry else 1)
+
+    def test_detection_without_recognized_text_retries_and_reports_unreadable_rows(self):
+        good = output(["Contents", "第一章 基础 .... 1", "第二章 定义 .... 2"])
+        detected = SimpleNamespace(boxes=good.boxes, scores=good.scores)
+        with pymupdf.open(self.pdf) as document:
+            pix = document[0].get_pixmap()
+        with patch.object(generation, "_engine") as factory:
+            engine = factory.return_value
+            engine.use_cls = True
+            engine.same_orientation = False
+            for pair in ((detected, good), (good, detected)):
+                engine.side_effect = pair
+                self.assertEqual(len(generation._ocr_lines(pix)), 3)
+            engine.side_effect = [detected, detected]
+            with self.assertRaisesRegex(generation.BookmarkError, "文字区域"):
+                generation._ocr_lines(pix)
+            self.assertTrue(engine.use_cls)
+
+    def test_rejected_page_turn_keeps_the_original_retry_and_cancellation(self):
+        bad = ["9 Solutions 5", "5 Equations 4", "4 Geometry 3", "Contents"]
+        good = ["Contents", "1 Geometry 2", "2 Equations 3", "3 Solutions 4"]
+        cancel = threading.Event()
+        with pymupdf.open(self.pdf) as document:
+            pix = document[0].get_pixmap()
+        with patch.object(generation, "_engine") as factory:
+            engine = factory.return_value
+            engine.use_cls = True
+
+            def scan(image, use_cls):
+                engine.use_cls = use_cls
+                engine.mostly_inverted = engine.call_count == 1
+                engine.same_orientation = engine.call_count == 2
+                if not use_cls:
+                    return output(good)
+                return output(bad if engine.mostly_inverted else good[:2])
+
+            engine.side_effect = scan
+            self.assertEqual([line.text for line in generation._ocr_lines(pix)], good)
+            self.assertEqual([call.kwargs["use_cls"] for call in engine.call_args_list], [True, True, False])
+            self.assertTrue(engine.use_cls)
+            engine.reset_mock()
+
+            def stop_early(image, use_cls):
+                cancel.set()
+                return scan(image, use_cls)
+
+            engine.side_effect = stop_early
+            with self.assertRaisesRegex(generation.BookmarkError, "取消"):
+                generation._ocr_lines(pix, cancel)
+            self.assertEqual(engine.call_count, 1)
+            self.assertTrue(engine.use_cls)
 
     def test_upright_toc_rows_mistakenly_rotated_are_recovered(self):
         upright = ["Contents", "第一章 基础 .... 1", "§1.1 定义 .... 2", "第二章 应用 .... 3", "§2.1 示例 .... 4"]

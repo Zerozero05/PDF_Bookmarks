@@ -9,9 +9,9 @@ import tempfile
 import time
 import zlib
 
-from bookmarks_core import BookmarkError
+from bookmarks_core import BookmarkError, normalized_mapping
 from session_cache import document_path as _absolute
-from toc_generation import Draft, DraftEntry, _mapping
+from toc_generation import Draft, DraftEntry
 
 
 def _path_key(path):
@@ -115,7 +115,7 @@ def _validated_state(state):
         raise ValueError("原始标题须为文字数组或留空。")
     if data["mapping"] is not None:
         try:
-            _mapping(data["mapping"], count)
+            normalized_mapping(data["mapping"], count)
         except BookmarkError as exc:
             raise ValueError(f"草稿页码映射无效：{exc}") from None
     sources = clean["numbering_sources"]

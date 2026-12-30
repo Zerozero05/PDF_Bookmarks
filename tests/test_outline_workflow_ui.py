@@ -39,6 +39,31 @@ class OutlineWorkflowUITests(unittest.TestCase):
         self.assertEqual(ed.draft.entries[1].title, "Manually changed")
         dialog.destroy()
 
+    def test_aliases_order_and_crop_hint_without_opening_tools_or_editing(self):
+        ed = self.editor
+        ed.tree.selection_remove(*ed.tree.selection())
+        ed.open_outline_tools()
+        dialog = ed._review_windows["tools"]
+        group = next(c for c in dialog.body.winfo_children() if isinstance(c, ttk.Frame))
+        search = next(c for c in group.winfo_children() if isinstance(c, ttk.Entry)
+                      and not isinstance(c, ttk.Combobox))
+        tree = next(c for c in dialog.body.winfo_children() if isinstance(c, ttk.Treeview))
+        for word, first, count in (
+                ("重复", "完全相同", 1), ("查重", "完全相同", 1), ("去重", "完全相同", 1),
+                ("错页", "核对正文标题", 2), ("跳错页", "核对正文标题", 2),
+                ("换版本", "迁移书签", 1), ("旧书签", "迁移书签", 2),
+                ("恢复书签", "备份", 1), ("删过的", "手动删除", 1),
+                ("AI设置", "视觉模型", 1), ("api KEY", "视觉模型", 1),
+                ("只校对这行", "原行裁图", 1)):
+            with self.subTest(word=word):
+                search.delete(0, "end")
+                search.insert(0, word)
+                self.assertEqual(len(tree.get_children()), count)
+                self.assertIn(first, tree.set(tree.get_children()[0], "action"))
+        self.assertIn("原行位置", dialog.introduction.cget("text"))
+        self.assertFalse(ed.tree.selection())
+        dialog.destroy()
+
     def test_selected_crop_asks_before_submitting_and_stale_selection_blocks_send(self):
         from unittest.mock import patch
         from types import SimpleNamespace

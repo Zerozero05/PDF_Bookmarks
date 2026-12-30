@@ -42,6 +42,18 @@ class BookWorkspaceTests(unittest.TestCase):
             registry.mark(self.pdf, review="校对中", book_id=book_id, remember_draft=True)
             self.assertIsNone(registry.recent_draft())
 
+    def test_resume_position_is_optional_and_owned_by_the_same_book(self):
+        book_id = self.book["id"]
+        with closing(BookRegistry(self.path)) as registry:
+            registry.mark(self.pdf, book_id=book_id, remember_draft=True, draft_index=5)
+            self.assertEqual(registry.recent_draft(with_position=True), (book_id, self.pdf, 6))
+            self.assertEqual(registry.recent_draft(), (book_id, self.pdf))
+            for stale in ("", "other/6", f"{book_id}/bad", f"{book_id}/-1"):
+                registry.db.execute("UPDATE preferences SET value=? WHERE name='last_draft_row'", (stale,))
+                self.assertEqual(registry.recent_draft(with_position=True), (book_id, self.pdf, None))
+            registry.db.execute("DELETE FROM preferences WHERE name='last_draft_row'")
+            self.assertEqual(registry.recent_draft(with_position=True), (book_id, self.pdf, None))
+
     def test_batch_embedded_outline_as_local_source_and_ai_reference(self):
         pdf = self.pdf.with_name("已有书签.pdf")
         with pymupdf.open(self.pdf) as document:

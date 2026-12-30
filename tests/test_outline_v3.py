@@ -55,6 +55,36 @@ class OutlineStudioTests(unittest.TestCase):
             with self.assertRaises(BookmarkError):
                 scan(doc, set(), stop, lambda _: None)
 
+    def test_audit_boundary_separates_shift_from_offset_and_never_infers_across_gaps(self):
+        from outline_evidence import audit_detail
+        self.draft.page_count = 110
+        self.draft.entries = [DraftEntry(1, f"Title {p}", p, p + 13) for p in (58, 59, 61, 63)]
+        self.draft.entries[1].confirmed = True
+        with pymupdf.open() as doc:
+            for _ in range(self.draft.page_count):
+                doc.new_page()
+            for shift in (2, -1):
+                headings = [Heading(entry.pdf_page + (shift if i > 1 else 0), entry.title,
+                                    14, True, (.1, .2, .8, .23)) for i, entry in enumerate(self.draft.entries)]
+                anchors = {}
+                groups = audit(doc, self.draft, headings, protected={0}, anchors=anchors)
+                self.assertEqual([delta for delta, _ in groups], [shift])
+                self.assertEqual([f.index for f in groups[0][1]], [2, 3])
+                detail = audit_detail(self.draft, groups[0][1], anchors)
+                self.assertIn("印刷 59 → PDF 72（偏移 +13", detail)
+                self.assertIn("再前一项", detail)
+                self.assertIn(f"偏移 {13 + shift:+d}", detail)
+                self.assertIn(f"PDF 74 → {74+shift}", detail)
+                self.assertIn("前项无连续依据", audit_detail(self.draft, groups[0][1], {0: "正文标题"}))
+                self.assertEqual(self.draft.entries[2].pdf_page, 74)
+            self.draft.entries[1].printed_page = 60
+            self.draft.entries[1].pdf_page = 73
+            self.assertIn("前项无连续依据", audit_detail(self.draft, groups[0][1], anchors))
+            self.draft.entries[3].printed_page = 1
+            self.assertEqual(len(audit(doc, self.draft, headings, protected={0})), 2)
+            self.draft.entries[2].printed_page = None
+            self.assertIn("无可比数字", audit_detail(self.draft, groups[0][1], anchors))
+
     def test_chinese_heading_roles_and_conservative_short_matches(self):
         titles = ["第一篇 基础", "第一章 预备知识", "第一节 极限", "第一小节 定义", "第二节 收敛"]
         rows = [Heading(i+1, text, 14, True, (.1, .17, .6, .22)) for i, text in enumerate(titles)]
@@ -203,6 +233,51 @@ class OutlineStudioTests(unittest.TestCase):
         self.assertEqual([e.pdf_page for e in import_books([self.pdf]*2, 10, None, combined=True)], [3,4,8,9])
         with self.assertRaises(ValueError):
             import_books([self.pdf]*2, 9, None, combined=True)
+
+    def test_neighbour_pages_are_only_a_hint_inside_a_consistent_segment(self):
+        from toc_generation import neighbouring_target
+        before, after = self.rows
+        after = replace(after, printed_page=3, pdf_page=4)
+        middle = DraftEntry(1, "1.2 Center", 2, None, source_page=1)
+        draft = replace(self.draft, entries=[before, middle, after])
+        self.assertEqual(neighbouring_target(draft, 1), 3)
+        self.assertIsNone(middle.pdf_page)
+        self.assertIsNone(neighbouring_target(draft, 0))
+        self.assertIsNone(neighbouring_target(draft, 2))
+        for changes in (dict(confirmed=True), dict(target_point=(.5, .5)), dict(printed_page=None),
+                        dict(title="Preface"), dict(printed_page=1), dict(pdf_page=3), dict(source_page=3)):
+            with self.subTest(changes=changes):
+                self.assertIsNone(neighbouring_target(
+                    replace(draft, entries=[before, replace(middle, **changes), after]), 1))
+        self.assertIsNone(neighbouring_target(replace(draft, toc_pages=[1, 3]), 1))
+        self.assertIsNone(neighbouring_target(
+            replace(draft, entries=[before, middle, replace(after, pdf_page=5)]), 1))
+        for mapping in ({"offset": 2}, {"segments": []}, {"segments": [
+                {"printed_start": 1, "printed_end": 2, "pdf_start": 2},
+                {"printed_start": 3, "printed_end": 4, "pdf_start": 4}]}):
+            self.assertIsNone(neighbouring_target(replace(draft, mapping=mapping), 1))
+        self.assertEqual(neighbouring_target(replace(draft, mapping={"offset": 1}), 1), 3)
+
+    def test_related_changes_require_review_together_and_format_checks_preserve_math(self):
+        from review_tools import format_only, linked_changes
+        before = self.rows[1]
+        after = replace(before, title="1.2 Solution")
+        parent = RecognitionRecord("p", "change", (1,), 0, before, after, False, 1, after.source_rect,
+                                   source_title=after.title)
+        child = replace(parent, id="c", candidate_index=1, parent_id="p")
+        sibling = replace(parent, id="s", candidate_index=2)
+        grandchild = replace(parent, id="g", candidate_index=3, parent_id="c")
+        diff = RecognitionDiff((child, parent, sibling, grandchild), 1, None, tuple(self.rows), self.pdf, 5, None)
+        groups = linked_changes(diff.records)
+        self.assertEqual(groups["p"], {"p", "c", "g"})
+        self.assertIs(groups["g"], groups["p"])
+        self.assertNotIn("s", groups)
+        with self.assertRaisesRegex(ValueError, "上级变更"):
+            restrict_change(diff, parent, "title")
+        self.assertTrue(format_only(replace(sibling, after=replace(before, title="1.2  Second"))))
+        for a, b in [("x′", "x'"), ("x", "X"), ("ab", "a b"), ("A−B", "A-B"), ("1.2", "1.3")]:
+            self.assertFalse(format_only(replace(sibling, before=replace(before, title=a),
+                                                 after=replace(after, title=b))))
 
     def test_ai_adoption_is_scoped_and_respects_deletions(self):
         before = self.rows[1]

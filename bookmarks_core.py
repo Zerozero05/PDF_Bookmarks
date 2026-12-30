@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
@@ -56,7 +57,7 @@ def _keys(obj, allowed: set[str], label: str) -> dict:
         raise BookmarkError(f"{label} 必须是 JSON 对象。")
     unknown = set(obj) - allowed
     if unknown:
-        raise BookmarkError(f"{label} 包含未知字段：{', '.join(sorted(unknown))}。")
+        raise BookmarkError(f"{label} 包含未知字段：{', '.join(sorted(map(str, unknown)))}。")
     return obj
 
 
@@ -74,6 +75,53 @@ def _read_toc(path: Path, page_count: int):
         return _outline_rows(json.load(stream, object_pairs_hook=_unique_keys), page_count)
 
 
+def normalized_mapping(mapping, page_count):
+    """Validate the same page rules for imported files, draft edits and exports."""
+    _keys(mapping, {"offset", "segments"}, "mapping")
+    if len(mapping) != 1:
+        raise BookmarkError("mapping 必须且只能包含 offset 或 segments。")
+    if "offset" in mapping:
+        return {"offset": _integer(mapping["offset"], "mapping.offset")}
+    segments = mapping["segments"]
+    if not isinstance(segments, list) or not segments:
+        raise BookmarkError("mapping.segments 必须是非空数组。")
+    clean = []
+    for index, part in enumerate(segments, 1):
+        label = f"mapping.segments[{index}]"
+        _keys(part, {"printed_start", "printed_end", "pdf_start"}, label)
+        start = _integer(part.get("printed_start"), f"{label}.printed_start", True)
+        end = _integer(part.get("printed_end"), f"{label}.printed_end", True)
+        pdf_start = _integer(part.get("pdf_start"), f"{label}.pdf_start", True)
+        if end < start:
+            raise BookmarkError(f"{label} 的 printed_end 小于 printed_start。")
+        if pdf_start + end - start > page_count:
+            raise BookmarkError(f"{label} 的映射范围超出 PDF 的 {page_count} 页。")
+        clean.append(dict(part))
+    clean.sort(key=lambda part: part["printed_start"])
+    if any(b["printed_start"] <= a["printed_end"] for a, b in zip(clean, clean[1:])):
+        raise BookmarkError("mapping.segments 的印刷页码范围不能重叠。")
+    return {"segments": clean}
+
+
+def page_mapper(mapping):
+    """Index a validated map once per operation. Older saved drafts may be unordered."""
+    if mapping is None:
+        return lambda printed: None
+    if "offset" in mapping:
+        offset = mapping["offset"]
+        return lambda printed: printed + offset
+    segments = sorted(mapping["segments"], key=lambda part: part["printed_start"])
+    starts = [part["printed_start"] for part in segments]
+
+    def find(printed):
+        pos = bisect_right(starts, printed) - 1
+        if pos < 0 or printed > segments[pos]["printed_end"]:
+            return None
+        return segments[pos]["pdf_start"] + printed - starts[pos]
+
+    return find
+
+
 def _outline_rows(root, page_count):
     from bookmark_destinations import label_rules, target_point
     if not isinstance(root, dict):
@@ -87,40 +135,7 @@ def _outline_rows(root, page_count):
     _keys(root, fields | {"page_labels"} if version == 2 else fields, "目录文件")
     if "page_labels" in root:
         label_rules(root["page_labels"], page_count)
-    mapping = _keys(root.get("mapping", {"offset": 0}), {"offset", "segments"}, "mapping")
-    if len(mapping) != 1:
-        raise BookmarkError("mapping 必须且只能包含 offset 或 segments。")
-    segments = []
-    if "offset" in mapping:
-        offset = _integer(mapping["offset"], "mapping.offset")
-    else:
-        raw_segments = mapping["segments"]
-        if not isinstance(raw_segments, list) or not raw_segments:
-            raise BookmarkError("mapping.segments 必须是非空数组。")
-        for index, segment in enumerate(raw_segments, 1):
-            label = f"mapping.segments[{index}]"
-            _keys(segment, {"printed_start", "printed_end", "pdf_start"}, label)
-            start = _integer(segment.get("printed_start"), f"{label}.printed_start", True)
-            end = _integer(segment.get("printed_end"), f"{label}.printed_end", True)
-            pdf_start = _integer(segment.get("pdf_start"), f"{label}.pdf_start", True)
-            if end < start:
-                raise BookmarkError(f"{label} 的 printed_end 小于 printed_start。")
-            if pdf_start + end - start > page_count:
-                raise BookmarkError(f"{label} 的映射范围超出 PDF 的 {page_count} 页。")
-            segments.append((start, end, pdf_start))
-        segments.sort()
-        for previous, current in zip(segments, segments[1:]):
-            if current[0] <= previous[1]:
-                raise BookmarkError("mapping.segments 的印刷页码范围不能重叠。")
-
-    def map_page(printed: int) -> int:
-        if "offset" in mapping:
-            return printed + offset
-        for start, end, pdf_start in segments:
-            if start <= printed <= end:
-                return pdf_start + printed - start
-        raise BookmarkError(f"印刷页码 {printed} 不在任何分段映射范围内。")
-
+    map_page = page_mapper(normalized_mapping(root.get("mapping", {"offset": 0}), page_count))
     rows, preview = [], []
 
     def visit(nodes, level: int, label: str) -> None:
@@ -137,6 +152,8 @@ def _outline_rows(root, page_count):
                 raise BookmarkError(f"{location} 必须且只能提供 page 或 pdf_page。")
             printed = _integer(node["page"], f"{location}.page", True) if "page" in node else None
             target = map_page(printed) if printed is not None else _integer(node["pdf_page"], f"{location}.pdf_page", True)
+            if target is None:
+                raise BookmarkError(f"印刷页码 {printed} 不在任何分段映射范围内。")
             if not 1 <= target <= page_count:
                 raise BookmarkError(f"书签“{title}”指向 PDF 第 {target} 页，超出 1–{page_count} 页。")
             rows.append([level, title, target])
